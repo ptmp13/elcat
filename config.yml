@@ -1,0 +1,18 @@
+clusters:
+  - name: orbcluster
+    address: https://192.168.97.10:9200
+    insecure: true
+    username: elastic
+    password: pklmn123
+  - name: test
+    address: https://trorlor/elastic
+    insecure: true # skip TLS certificate verification
+    # optional authentication (use either basic auth or an API key):
+    # username: elastic
+    # password: changeme
+    # apiKey: <base64 encoded api key>
+  - name: wbprod
+    address: https://dashboard.ftech.wb.ru/elastic
+    insecure: true
+    username: admin
+    password: c134339856e0186b3da8

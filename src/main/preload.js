@@ -1,0 +1,12 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+async function call(channel, ...args) {
+  const res = await ipcRenderer.invoke(channel, ...args)
+  if (!res.ok) throw new Error(res.error)
+  return res.data
+}
+
+contextBridge.exposeInMainWorld('elcat', {
+  getConfig: () => call('config:get'),
+  get: (cluster, path) => call('es:get', cluster, path)
+})

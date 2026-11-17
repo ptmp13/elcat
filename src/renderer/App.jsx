@@ -1,0 +1,183 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  EuiButtonEmpty,
+  EuiButtonIcon,
+  EuiCallOut,
+  EuiHeader,
+  EuiHeaderLogo,
+  EuiIcon,
+  EuiLoadingSpinner,
+  EuiPageTemplate,
+  EuiSelect,
+  EuiSideNav,
+  EuiToolTip
+} from '@elastic/eui'
+import Tasks from './pages/Tasks'
+import Placeholder from './pages/Placeholder'
+
+const PAGES = [
+  { id: 'cluster', name: 'Cluster', icon: 'cluster', component: () => <Placeholder title="Cluster" /> },
+  { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
+  { id: 'nodes', name: 'Nodes', icon: 'compute', component: () => <Placeholder title="Nodes" /> },
+  { id: 'indices', name: 'Indices', icon: 'index', component: () => <Placeholder title="Indices" /> }
+]
+
+const CLUSTER_KEY = 'elcat.cluster'
+const NAV_COLLAPSED_KEY = 'elcat.navCollapsed'
+
+export default function App() {
+  const [config, setConfig] = useState(null)
+  const [configError, setConfigError] = useState(null)
+  const [cluster, setCluster] = useState(null)
+  const [pageId, setPageId] = useState('tasks')
+  const [pageParams, setPageParams] = useState({})
+  const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem(NAV_COLLAPSED_KEY) === 'true')
+
+  const toggleNav = () => {
+    setNavCollapsed((prev) => {
+      localStorage.setItem(NAV_COLLAPSED_KEY, String(!prev))
+      return !prev
+    })
+  }
+
+  useEffect(() => {
+    window.elcat
+      .getConfig()
+      .then((cfg) => {
+        setConfig(cfg)
+        const saved = localStorage.getItem(CLUSTER_KEY)
+        const initial = cfg.clusters.find((c) => c.name === saved) || cfg.clusters[0]
+        setCluster(initial ? initial.name : null)
+      })
+      .catch((e) => setConfigError(e.message))
+  }, [])
+
+  const navigate = useCallback((id, params = {}) => {
+    setPageId(id)
+    setPageParams(params)
+  }, [])
+
+  const selectCluster = (name) => {
+    localStorage.setItem(CLUSTER_KEY, name)
+    setCluster(name)
+  }
+
+  const sideNavItems = useMemo(
+    () => [
+      {
+        name: 'elcat',
+        id: 'root',
+        items: PAGES.map((p) => ({
+          id: p.id,
+          name: p.name,
+          icon: <EuiIcon type={p.icon} />,
+          isSelected: p.id === pageId,
+          onClick: () => navigate(p.id)
+        }))
+      }
+    ],
+    [pageId, navigate]
+  )
+
+  const page = PAGES.find((p) => p.id === pageId)
+  const Page = page.component
+  const clusterInfo = config && config.clusters.find((c) => c.name === cluster)
+
+  let body
+  if (configError) {
+    body = (
+      <EuiCallOut title="Cannot load config.yml" color="danger" iconType="warning">
+        <p>{configError}</p>
+      </EuiCallOut>
+    )
+  } else if (!config) {
+    body = <EuiLoadingSpinner size="xl" />
+  } else if (!clusterInfo) {
+    body = (
+      <EuiCallOut title="No clusters configured" color="warning" iconType="warning">
+        <p>Add at least one cluster to {config.file}</p>
+      </EuiCallOut>
+    )
+  } else {
+    // key forces a fresh page state when the cluster changes
+    body = (
+      <Page
+        key={`${cluster}/${pageId}/${JSON.stringify(pageParams)}`}
+        cluster={clusterInfo}
+        params={pageParams}
+        navigate={navigate}
+      />
+    )
+  }
+
+  return (
+    <>
+      <EuiHeader
+        position="fixed"
+        sections={[
+          {
+            items: [<EuiHeaderLogo key="logo" iconType="logoElasticsearch">elcat</EuiHeaderLogo>]
+          },
+          {
+            side: 'right',
+            items: config
+              ? [
+                  <EuiSelect
+                    key="cluster"
+                    compressed
+                    prepend="Cluster"
+                    aria-label="Select cluster"
+                    options={config.clusters.map((c) => ({ value: c.name, text: c.name }))}
+                    value={cluster || ''}
+                    onChange={(e) => selectCluster(e.target.value)}
+                  />
+                ]
+              : []
+          }
+        ]}
+      />
+      <EuiPageTemplate panelled restrictWidth={false} minHeight="100vh">
+        <EuiPageTemplate.Sidebar
+          sticky
+          minWidth={navCollapsed ? 64 : 248}
+          paddingSize={navCollapsed ? 's' : 'l'}
+        >
+          {navCollapsed ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+              <EuiToolTip content="Expand menu" position="right">
+                <EuiButtonIcon
+                  iconType="menuRight"
+                  size="m"
+                  color="text"
+                  aria-label="Expand menu"
+                  onClick={toggleNav}
+                />
+              </EuiToolTip>
+              {PAGES.map((p) => (
+                <EuiToolTip key={p.id} content={p.name} position="right">
+                  <EuiButtonIcon
+                    iconType={p.icon}
+                    size="m"
+                    color={p.id === pageId ? 'primary' : 'text'}
+                    display={p.id === pageId ? 'fill' : 'empty'}
+                    aria-label={p.name}
+                    aria-current={p.id === pageId ? 'page' : undefined}
+                    onClick={() => navigate(p.id)}
+                  />
+                </EuiToolTip>
+              ))}
+            </div>
+          ) : (
+            <>
+              <EuiButtonEmpty size="xs" iconType="menuLeft" color="text" onClick={toggleNav}>
+                Hide menu
+              </EuiButtonEmpty>
+              <EuiSideNav aria-label="Navigation" items={sideNavItems} />
+            </>
+          )}
+        </EuiPageTemplate.Sidebar>
+        {body}
+      </EuiPageTemplate>
+    </>
+  )
+}
