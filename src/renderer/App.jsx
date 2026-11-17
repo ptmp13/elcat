@@ -13,13 +13,15 @@ import {
   EuiToolTip
 } from '@elastic/eui'
 import Tasks from './pages/Tasks'
+import Shards from './pages/Shards'
 import Placeholder from './pages/Placeholder'
 
 const PAGES = [
   { id: 'cluster', name: 'Cluster', icon: 'cluster', component: () => <Placeholder title="Cluster" /> },
   { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
   { id: 'nodes', name: 'Nodes', icon: 'compute', component: () => <Placeholder title="Nodes" /> },
-  { id: 'indices', name: 'Indices', icon: 'index', component: () => <Placeholder title="Indices" /> }
+  { id: 'indices', name: 'Indices', icon: 'index', component: () => <Placeholder title="Indices" /> },
+  { id: 'shards', name: 'Shards', icon: 'grid', component: Shards }
 ]
 
 const CLUSTER_KEY = 'elcat.cluster'

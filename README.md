@@ -31,4 +31,5 @@ Requests are made from the Electron main process; credentials never reach the re
 ## Pages
 
 - Tasks - `GET _tasks` (optional `detailed=true`, auto refresh, search, sorting, paging)
+- Shards - primary/replica shard counts per node and the `_cluster/state/routing_table` table with node names (from `_nodes`) instead of node ids
 - Cluster, Nodes, Indices - placeholders
