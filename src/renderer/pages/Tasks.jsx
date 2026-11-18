@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { css } from '@emotion/css'
+import { useColumnsPicker } from '../ColumnsPicker'
 import {
   EuiBadge,
   EuiButton,
@@ -137,6 +138,7 @@ function ResizableHeader({ label, width, onResize }) {
 function buildColumns(widths, setWidth, onOpenParent) {
   const col = (field, label, extra = {}) => ({
     field,
+    pickerLabel: label,
     name: <ResizableHeader label={label} width={widths[field]} onResize={(w) => setWidth(field, w)} />,
     width: `${widths[field]}px`,
     sortable: true,
@@ -194,6 +196,7 @@ export default function Tasks({ cluster, params, navigate }) {
       ),
     [widths, navigate]
   )
+  const { visibleColumns, tools, applyExclude } = useColumnsPicker('elcat.tasks.columns', columns, ['id'])
   const requestPath = parentTaskId
     ? `_tasks?detailed=true&parent_task_id=${encodeURIComponent(parentTaskId)}`
     : detailed
@@ -225,6 +228,7 @@ export default function Tasks({ cluster, params, navigate }) {
 
   const tableSearch = {
     box: { incremental: true, placeholder: 'Search tasks…' },
+    toolsRight: tools,
     filters: [
       {
         type: 'field_value_selection',
@@ -245,7 +249,7 @@ export default function Tasks({ cluster, params, navigate }) {
         rightSideItems={[
           ...(parentTaskId
             ? [
-                <EuiButton key="back" iconType="arrowLeft" onClick={() => navigate('tasks')}>
+                <EuiButton key="back" iconType="chevronSingleLeft" onClick={() => navigate('tasks')}>
                   All tasks
                 </EuiButton>
               ]
@@ -285,8 +289,8 @@ export default function Tasks({ cluster, params, navigate }) {
         <div className={tableStyles}>
         <EuiInMemoryTable
           tableCaption="Elasticsearch tasks"
-          items={tasks}
-          columns={columns}
+          items={applyExclude(tasks)}
+          columns={visibleColumns}
           search={tableSearch}
           sorting={{ sort: { field: 'runningTimeMs', direction: 'desc' } }}
           pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}

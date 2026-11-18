@@ -32,4 +32,6 @@ Requests are made from the Electron main process; credentials never reach the re
 
 - Tasks - `GET _tasks` (optional `detailed=true`, auto refresh, search, sorting, paging)
 - Shards - primary/replica shard counts per node and the `_cluster/state/routing_table` table with node names (from `_nodes`) instead of node ids
-- Cluster, Nodes, Indices - placeholders
+- Transport - `GET _nodes/stats/transport`: totals, per-node connections/rx/tx table, bar charts and (with auto refresh) a throughput line chart
+- Nodes - `GET _nodes/stats/discovery` (published/serialized cluster states per node): totals, per-node table, bar charts and (with auto refresh) per-minute rate line charts, since the counters only grow from node start
+- Cluster, Indices - placeholders

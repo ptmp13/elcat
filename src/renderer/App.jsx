@@ -14,14 +14,19 @@ import {
 } from '@elastic/eui'
 import Tasks from './pages/Tasks'
 import Shards from './pages/Shards'
+import Transport from './pages/Transport'
+import Nodes from './pages/Nodes'
+import Http from './pages/Http'
 import Placeholder from './pages/Placeholder'
 
 const PAGES = [
   { id: 'cluster', name: 'Cluster', icon: 'cluster', component: () => <Placeholder title="Cluster" /> },
   { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
-  { id: 'nodes', name: 'Nodes', icon: 'compute', component: () => <Placeholder title="Nodes" /> },
-  { id: 'indices', name: 'Indices', icon: 'index', component: () => <Placeholder title="Indices" /> },
-  { id: 'shards', name: 'Shards', icon: 'grid', component: Shards }
+  { id: 'nodes', name: 'Nodes', icon: 'database', component: Nodes },
+  { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: () => <Placeholder title="Indices" /> },
+  { id: 'shards', name: 'Shards', icon: 'grid', component: Shards },
+  { id: 'transport', name: 'Transport', icon: 'merge', component: Transport },
+  { id: 'http', name: 'HTTP', icon: 'globe', component: Http }
 ]
 
 const CLUSTER_KEY = 'elcat.cluster'

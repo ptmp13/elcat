@@ -11,6 +11,7 @@ import {
   EuiSwitch,
   EuiTitle
 } from '@elastic/eui'
+import { useColumnsPicker } from '../ColumnsPicker'
 
 const REFRESH_INTERVAL_MS = 5000
 const ROUTING_TABLE_PATH = '_cluster/state/routing_table'
@@ -131,6 +132,8 @@ export default function Shards({ cluster }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
+  const nodeCols = useColumnsPicker('elcat.shards.nodeColumns', nodeColumns, ['node'])
+  const shardCols = useColumnsPicker('elcat.shards.columns', shardColumns, ['index'])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -164,6 +167,7 @@ export default function Shards({ cluster }) {
 
   const shardSearch = {
     box: { incremental: true, placeholder: 'Search shards…' },
+    toolsRight: shardCols.tools,
     filters: [
       {
         type: 'field_value_selection',
@@ -225,9 +229,10 @@ export default function Shards({ cluster }) {
         <EuiSpacer size="s" />
         <EuiInMemoryTable
           tableCaption="Primary and replica shards per node"
-          items={nodeStats}
+          items={nodeCols.applyExclude(nodeStats)}
           itemId="node"
-          columns={nodeColumns}
+          columns={nodeCols.visibleColumns}
+          search={{ box: { incremental: true, placeholder: 'Search nodes…' }, toolsRight: nodeCols.tools }}
           sorting={{ sort: { field: 'node', direction: 'asc' } }}
           loading={loading && nodeStats.length === 0}
           message={loading ? 'Loading…' : 'No nodes found'}
@@ -239,9 +244,9 @@ export default function Shards({ cluster }) {
         <EuiSpacer size="s" />
         <EuiInMemoryTable
           tableCaption="Cluster routing table"
-          items={rows}
+          items={shardCols.applyExclude(rows)}
           itemId="key"
-          columns={shardColumns}
+          columns={shardCols.visibleColumns}
           search={shardSearch}
           sorting={{ sort: { field: 'index', direction: 'asc' } }}
           pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}
