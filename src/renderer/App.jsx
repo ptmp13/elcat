@@ -17,6 +17,7 @@ import Shards from './pages/Shards'
 import Transport from './pages/Transport'
 import Nodes from './pages/Nodes'
 import Http from './pages/Http'
+import Recovery from './pages/Recovery'
 import Placeholder from './pages/Placeholder'
 
 const PAGES = [
@@ -26,13 +27,20 @@ const PAGES = [
   { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: () => <Placeholder title="Indices" /> },
   { id: 'shards', name: 'Shards', icon: 'grid', component: Shards },
   { id: 'transport', name: 'Transport', icon: 'merge', component: Transport },
-  { id: 'http', name: 'HTTP', icon: 'globe', component: Http }
+  { id: 'http', name: 'HTTP', icon: 'globe', component: Http },
+  { id: 'recovery', name: 'Recovery', icon: 'refresh', component: Recovery }
 ]
 
 const CLUSTER_KEY = 'elcat.cluster'
 const NAV_COLLAPSED_KEY = 'elcat.navCollapsed'
 
-export default function App() {
+const THEME_OPTIONS = [
+  { value: 'system', text: 'System' },
+  { value: 'light', text: 'Light' },
+  { value: 'dark', text: 'Dark' }
+]
+
+export default function App({ theme = 'system', setTheme = () => {} }) {
   const [config, setConfig] = useState(null)
   const [configError, setConfigError] = useState(null)
   const [cluster, setCluster] = useState(null)
@@ -127,7 +135,17 @@ export default function App() {
           },
           {
             side: 'right',
-            items: config
+            items: [
+              <EuiSelect
+                key="theme"
+                compressed
+                prepend="Theme"
+                aria-label="Select color theme"
+                options={THEME_OPTIONS}
+                value={theme}
+                onChange={(e) => setTheme(e.target.value)}
+              />,
+              ...(config
               ? [
                   <EuiSelect
                     key="cluster"
@@ -139,7 +157,8 @@ export default function App() {
                     onChange={(e) => selectCluster(e.target.value)}
                   />
                 ]
-              : []
+              : [])
+            ]
           }
         ]}
       />

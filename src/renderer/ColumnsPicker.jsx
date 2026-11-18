@@ -10,7 +10,8 @@ import {
   EuiFlexItem,
   EuiPopover,
   EuiSpacer,
-  EuiToolTip
+  EuiToolTip,
+  useEuiTheme
 } from '@elastic/eui'
 
 const loadHidden = (storageKey) => {
@@ -81,20 +82,33 @@ const isPlain = (v) => v != null && v !== '' && typeof v !== 'object'
 // Cell content with Kibana like "filter for value" / "filter out value" buttons shown on hover or focus.
 function FilterCell({ content, field, label, value, onFilter }) {
   const [active, setActive] = useState(false)
+  const { euiTheme } = useEuiTheme()
   const blur = (e) => {
     if (!e.currentTarget.contains(e.relatedTarget)) setActive(false)
   }
   return (
     <div
-      style={{ display: 'flex', alignItems: 'center', gap: 2 }}
+      style={{ position: 'relative' }}
       onMouseEnter={() => setActive(true)}
       onMouseLeave={() => setActive(false)}
       onFocus={() => setActive(true)}
       onBlur={blur}
     >
-      <div style={{ flex: '1 1 auto', minWidth: 0 }}>{content}</div>
+      {content}
       {active && (
-        <div style={{ flex: 'none', display: 'inline-flex' }}>
+        // overlay: the buttons must not take space from the value, otherwise the text moves on hover
+        <div
+          style={{
+            position: 'absolute',
+            top: '50%',
+            right: 0,
+            transform: 'translateY(-50%)',
+            display: 'inline-flex',
+            background: euiTheme.colors.emptyShade,
+            borderRadius: 4,
+            boxShadow: `0 0 4px 2px ${euiTheme.colors.emptyShade}`
+          }}
+        >
           <EuiToolTip content="Filter for value">
             <EuiButtonIcon
               iconType="plusCircle"
