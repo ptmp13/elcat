@@ -57,6 +57,7 @@ const DISCOVERY_PATH =
 const ROUTING_PATH =
   '_cluster/state/routing_table?filter_path=routing_table.indices.*.shards.*.node,routing_table.indices.*.shards.*.primary'
 
+
 const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
 // credentials are not available in the renderer, so the command has none; add -u / -H 'Authorization: ...' if needed
@@ -469,7 +470,7 @@ function ReadmeFlyout({ onClose }) {
   )
 }
 
-export default function Nodes({ cluster }) {
+export default function Nodes({ cluster, refreshRouting }) {
   const [rows, setRows] = useState([])
   const [history, setHistory] = useState([])
   const [loading, setLoading] = useState(true)
@@ -507,6 +508,7 @@ export default function Nodes({ cluster }) {
     } finally {
       setApplying(false)
       setPendingAction(null)
+      if (refreshRouting) refreshRouting()
     }
   }
 
@@ -579,6 +581,7 @@ export default function Nodes({ cluster }) {
         pageTitle="Nodes"
         description={`GET ${DISCOVERY_PATH} + GET ${ROUTING_PATH} · ${cluster.name} (${cluster.address})`}
       >
+        <div>
         <EuiFlexGroup gutterSize="s" responsive={false} wrap={false} alignItems="center" style={{ overflowX: 'auto' }}>
           <EuiFlexItem grow={false}>
             <EuiButton size="s" iconType="refresh" onClick={load} isLoading={loading}>
@@ -633,6 +636,7 @@ export default function Nodes({ cluster }) {
             </EuiButton>
           </EuiFlexItem>
         </EuiFlexGroup>
+        </div>
       </EuiPageTemplate.Header>
       {showReadme && <ReadmeFlyout onClose={() => setShowReadme(false)} />}
       {pendingAction && (

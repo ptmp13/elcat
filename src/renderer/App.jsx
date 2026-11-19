@@ -10,7 +10,9 @@ import {
   EuiPageTemplate,
   EuiSelect,
   EuiSideNav,
-  EuiToolTip
+  EuiText,
+  EuiToolTip,
+  useEuiTheme
 } from '@elastic/eui'
 import Tasks from './pages/Tasks'
 import Shards from './pages/Shards'
@@ -18,10 +20,21 @@ import Transport from './pages/Transport'
 import Nodes from './pages/Nodes'
 import Http from './pages/Http'
 import Recovery from './pages/Recovery'
+import Cluster from './pages/Cluster'
 import Placeholder from './pages/Placeholder'
+import {
+  HEALTH_PATH,
+  RECOVERY_PATH,
+  ClusterStatusBadges,
+  RoutingStatusBadge,
+  SETTINGS_STATUS_PATH,
+  parseHealth,
+  parseRecovery,
+  parseRoutingStatus
+} from './RoutingStatus'
 
 const PAGES = [
-  { id: 'cluster', name: 'Cluster', icon: 'cluster', component: () => <Placeholder title="Cluster" /> },
+  { id: 'cluster', name: 'Cluster', icon: 'cluster', component: Cluster },
   { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
   { id: 'nodes', name: 'Nodes', icon: 'database', component: Nodes },
   { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: () => <Placeholder title="Indices" /> },
@@ -33,6 +46,8 @@ const PAGES = [
 
 const CLUSTER_KEY = 'elcat.cluster'
 const NAV_COLLAPSED_KEY = 'elcat.navCollapsed'
+const ROUTING_REFRESH_MS = 10000
+const ROUTING_ROW_TRANSPARENCY = 10 // percent
 
 const THEME_OPTIONS = [
   { value: 'system', text: 'System' },
@@ -47,6 +62,10 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
   const [pageId, setPageId] = useState('tasks')
   const [pageParams, setPageParams] = useState({})
   const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem(NAV_COLLAPSED_KEY) === 'true')
+  const [routing, setRouting] = useState(null) // { allocation, rebalance } | null when unknown
+  const [health, setHealth] = useState(null) // { status, nodes, unassigned, relocating, initializing } | null
+  const [recovery, setRecovery] = useState(null) // { indices, shards } | null
+  const { euiTheme } = useEuiTheme()
 
   const toggleNav = () => {
     setNavCollapsed((prev) => {
@@ -66,6 +85,29 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
       })
       .catch((e) => setConfigError(e.message))
   }, [])
+
+  // each request is independent: a failure of one must not hide the others
+  const refreshRouting = useCallback(async () => {
+    if (!cluster) return
+    const get = (path) => window.elcat.get(cluster, path).catch(() => null)
+    const [settings, healthRes, recoveryRes] = await Promise.all([
+      get(SETTINGS_STATUS_PATH),
+      get(HEALTH_PATH),
+      get(RECOVERY_PATH)
+    ])
+    setRouting(settings ? parseRoutingStatus(settings) : null)
+    setHealth(healthRes ? parseHealth(healthRes) : null)
+    setRecovery(recoveryRes ? parseRecovery(recoveryRes) : null)
+  }, [cluster])
+
+  useEffect(() => {
+    setRouting(null)
+    setHealth(null)
+    setRecovery(null)
+    refreshRouting()
+    const timer = setInterval(refreshRouting, ROUTING_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [refreshRouting])
 
   const navigate = useCallback((id, params = {}) => {
     setPageId(id)
@@ -121,6 +163,7 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
         cluster={clusterInfo}
         params={pageParams}
         navigate={navigate}
+        refreshRouting={refreshRouting}
       />
     )
   }
@@ -158,6 +201,32 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
                   />
                 ]
               : [])
+            ]
+          }
+        ]}
+      />
+      <EuiHeader
+        position="fixed"
+        theme="default"
+        style={{
+          background: `color-mix(in srgb, ${euiTheme.colors.emptyShade} ${100 - ROUTING_ROW_TRANSPARENCY}%, transparent)`,
+          boxShadow: 'none',
+          borderBottom: 'none'
+        }}
+        sections={[
+          {
+            items: [
+              <ClusterStatusBadges key="cluster-status" health={health} recovery={recovery} />,
+              ...(routing
+                ? [
+                    <RoutingStatusBadge key="allocation" label="Allocation" setting={routing.allocation} />,
+                    <RoutingStatusBadge key="rebalance" label="Rebalance" setting={routing.rebalance} />
+                  ]
+                : [
+                    <EuiText key="unknown" size="xs" color="subdued">
+                      unknown
+                    </EuiText>
+                  ])
             ]
           }
         ]}
