@@ -40,6 +40,7 @@ function formatBytes(bytes) {
 }
 
 const formatNumber = (n) => (n == null ? '-' : n.toLocaleString())
+const avgSize = (size, count) => (size == null || !count ? null : size / count)
 const formatDate = (ms) => (ms == null || ms <= 0 ? '-' : new Date(ms).toLocaleString())
 const formatMs = (ms) => (ms == null ? '-' : ms >= 1000 ? `${+(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 
@@ -91,7 +92,8 @@ function flattenClients(rows) {
         lastRequest: c.last_request_time_millis,
         closed: c.closed_time_millis,
         requestCount: c.request_count,
-        requestSize: c.request_size_bytes
+        requestSize: c.request_size_bytes,
+        avgRequestSize: avgSize(c.request_size_bytes, c.request_count)
       })
     })
   })
@@ -152,6 +154,7 @@ function flattenRoutes(rows) {
     const timeHistogram = histogramList(r.timeMap, 'millis')
     return {
       ...r,
+      avgRequestSize: avgSize(r.requestSize, r.requests),
       timeHistogram,
       reqSizeHistogram: histogramList(r.reqSizeMap, 'bytes'),
       respSizeHistogram: histogramList(r.respSizeMap, 'bytes'),
@@ -543,6 +546,7 @@ const clientColumns = [
   { field: 'lastUri', name: 'Last URI', sortable: true, truncateText: true },
   { field: 'requestCount', name: 'Requests', sortable: true, dataType: 'number', render: formatNumber },
   { field: 'requestSize', name: 'Request size', sortable: true, dataType: 'number', render: formatBytes },
+  { field: 'avgRequestSize', name: 'Avg request size', sortable: true, dataType: 'number', render: formatBytes },
   { field: 'opened', name: 'Opened', sortable: true, render: formatDate },
   { field: 'lastRequest', name: 'Last request', sortable: true, render: formatDate },
   { field: 'closed', name: 'Closed', sortable: true, render: formatDate },
@@ -554,6 +558,7 @@ const routeColumns = [
   { field: 'route', name: 'Route', sortable: true },
   { field: 'requests', name: 'Requests', sortable: true, dataType: 'number', render: formatNumber },
   { field: 'requestSize', name: 'Request size', sortable: true, dataType: 'number', render: formatBytes },
+  { field: 'avgRequestSize', name: 'Avg request size', sortable: true, dataType: 'number', render: formatBytes },
   { field: 'responses', name: 'Responses', sortable: true, dataType: 'number', render: formatNumber },
   { field: 'responseSize', name: 'Response size', sortable: true, dataType: 'number', render: formatBytes },
   { field: 'p50', name: 'p50 time', sortable: true, dataType: 'number', render: (v) => (v == null ? '-' : `< ${formatMs(v)}`) },
