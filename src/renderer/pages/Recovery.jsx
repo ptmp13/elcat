@@ -6,7 +6,6 @@ import {
   EuiFlexGroup,
   EuiFlexItem,
   EuiInMemoryTable,
-  EuiLoadingSpinner,
   EuiPageTemplate,
   EuiPanel,
   EuiSpacer,
@@ -14,11 +13,44 @@ import {
   EuiSwitch,
   EuiText,
   EuiTitle,
-  EuiToolTip
+  EuiToolTip,
+  useEuiTheme
 } from '@elastic/eui'
+import { css, keyframes } from '@emotion/css'
 import { useColumnsPicker } from '../ColumnsPicker'
 import AnimatedProgress from '../AnimatedProgress'
 import TimeSeriesChart from '../TimeSeriesChart'
+
+const spin = keyframes`
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+`
+
+// Own spinner: EuiLoadingSpinner stops rotating when the OS asks to reduce motion, this one always spins
+const spinnerClass = css`
+  display: inline-block;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid;
+  animation: ${spin} 0.8s linear infinite;
+`
+
+function Spinner({ active }) {
+  const { euiTheme } = useEuiTheme()
+  return (
+    <span
+      role="progressbar"
+      aria-label="Recoveries in progress"
+      className={spinnerClass}
+      style={{
+        borderColor: `${euiTheme.colors.primary} ${euiTheme.colors.lightShade} ${euiTheme.colors.lightShade} ${euiTheme.colors.lightShade}`,
+        visibility: active ? 'visible' : 'hidden'
+      }}
+    />
+  )
+}
 
 const REFRESH_INTERVAL_MS = 5000
 const RECOVERY_PATH = '_recovery'
@@ -204,7 +236,7 @@ function ProgressChart({ rows }) {
     <EuiPanel hasShadow={false} hasBorder>
       <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false}>
         <EuiFlexItem grow={false}>
-          <EuiLoadingSpinner size="m" style={{ visibility: rows.length > 0 ? 'visible' : 'hidden' }} />
+          <Spinner active={rows.length > 0} />
         </EuiFlexItem>
         <EuiFlexItem>
           <EuiTitle size="xxs">
