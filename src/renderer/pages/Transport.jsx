@@ -16,6 +16,7 @@ import {
   EuiToolTip
 } from '@elastic/eui'
 import { useColumnsPicker } from '../ColumnsPicker'
+import AnimatedProgress from '../AnimatedProgress'
 
 const REFRESH_INTERVAL_MS = 5000
 const TRANSPORT_PATH = '_nodes/stats/transport'
@@ -83,16 +84,8 @@ function BarChart({ title, rows, valueField, format, color }) {
               <EuiText size="xs">{r.node}</EuiText>
             </div>
             <EuiToolTip content={`${r.node}: ${format(value)}`} display="block" anchorProps={{ style: { flex: 1 } }}>
-              <div style={{ background: 'rgba(128,128,128,0.15)', borderRadius: 3, height: 16 }}>
-                <div
-                  style={{
-                    width: `${(value / max) * 100}%`,
-                    minWidth: value > 0 ? 2 : 0,
-                    height: '100%',
-                    borderRadius: 3,
-                    background: color
-                  }}
-                />
+              <div>
+                <AnimatedProgress value={value} max={max} size="m" color={color} aria-label={r.node} />
               </div>
             </EuiToolTip>
             <div style={{ width: 90, flex: 'none', textAlign: 'right' }}>

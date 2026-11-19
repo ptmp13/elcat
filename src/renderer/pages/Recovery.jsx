@@ -6,6 +6,7 @@ import {
   EuiFlexGroup,
   EuiFlexItem,
   EuiInMemoryTable,
+  EuiLoadingSpinner,
   EuiPageTemplate,
   EuiPanel,
   EuiSpacer,
@@ -16,6 +17,8 @@ import {
   EuiToolTip
 } from '@elastic/eui'
 import { useColumnsPicker } from '../ColumnsPicker'
+import AnimatedProgress from '../AnimatedProgress'
+import TimeSeriesChart from '../TimeSeriesChart'
 
 const REFRESH_INTERVAL_MS = 5000
 const RECOVERY_PATH = '_recovery'
@@ -166,84 +169,6 @@ function flattenPending(routing, nodes, recoveryRows) {
   return rows
 }
 
-// Line chart with a shared max; `series` is [{ color, label, values: [number|null], format }]
-function LineChart({ title, series, max, format, emptyText }) {
-  const width = 800
-  const height = 140
-  const pad = 4
-  const count = Math.max(0, ...series.map((s) => s.values.length))
-  const x = (i) => pad + (count > 1 ? (i / (count - 1)) * (width - 2 * pad) : 0)
-  const y = (v) => height - pad - (v / max) * (height - 2 * pad)
-  const path = (values) => {
-    let d = ''
-    let gap = true
-    values.forEach((v, i) => {
-      if (v == null) {
-        gap = true
-        return
-      }
-      d += `${gap ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)} `
-      gap = false
-    })
-    return d
-  }
-
-  return (
-    <EuiPanel hasShadow={false} hasBorder>
-      <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false}>
-        <EuiFlexItem>
-          <EuiTitle size="xxs">
-            <h4>{title}</h4>
-          </EuiTitle>
-        </EuiFlexItem>
-        <EuiFlexItem grow={false}>
-          <EuiText size="xs">
-            {series.map((s) => {
-              const last = s.values.length ? s.values[s.values.length - 1] : null
-              return (
-                <span key={s.label}>
-                  <span style={{ color: s.color }}>■</span> {s.label}: {format(last)} &nbsp;
-                </span>
-              )
-            })}
-            max {format(max)}
-          </EuiText>
-        </EuiFlexItem>
-      </EuiFlexGroup>
-      <EuiSpacer size="s" />
-      {count < 2 ? (
-        <EuiText size="s" color="subdued">
-          {emptyText}
-        </EuiText>
-      ) : (
-        <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} preserveAspectRatio="none" role="img">
-          <title>{title}</title>
-          <line x1={pad} x2={width - pad} y1={height - pad} y2={height - pad} stroke="rgba(128,128,128,0.4)" />
-          <line
-            x1={pad}
-            x2={width - pad}
-            y1={pad}
-            y2={pad}
-            stroke="rgba(128,128,128,0.2)"
-            strokeDasharray="4 4"
-            vectorEffect="non-scaling-stroke"
-          />
-          {series.map((s) => (
-            <path
-              key={s.label}
-              d={path(s.values)}
-              fill="none"
-              stroke={s.color}
-              strokeWidth="2"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-        </svg>
-      )}
-    </EuiPanel>
-  )
-}
-
 // One labelled progress bar with the percentage on its right
 function ProgressBar({ title, percent, color, tooltip }) {
   const value = Math.max(0, Math.min(100, percent || 0))
@@ -255,16 +180,8 @@ function ProgressBar({ title, percent, color, tooltip }) {
         </EuiText>
       </div>
       <EuiToolTip content={tooltip} display="block" anchorProps={{ style: { flex: 1 } }}>
-        <div style={{ background: 'rgba(128,128,128,0.15)', borderRadius: 3, height: 14 }}>
-          <div
-            style={{
-              width: `${value}%`,
-              minWidth: value > 0 ? 2 : 0,
-              height: '100%',
-              borderRadius: 3,
-              background: color
-            }}
-          />
+        <div>
+          <AnimatedProgress value={value} max={100} size="m" color={color} aria-label={title} />
         </div>
       </EuiToolTip>
       <div style={{ width: 64, flex: 'none', textAlign: 'right' }}>
@@ -286,6 +203,9 @@ function ProgressChart({ rows }) {
   return (
     <EuiPanel hasShadow={false} hasBorder>
       <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false}>
+        <EuiFlexItem grow={false}>
+          <EuiLoadingSpinner size="m" style={{ visibility: rows.length > 0 ? 'visible' : 'hidden' }} />
+        </EuiFlexItem>
         <EuiFlexItem>
           <EuiTitle size="xxs">
             <h4>Active recoveries progress (bytes / translog)</h4>
@@ -437,6 +357,7 @@ export default function Recovery({ cluster }) {
           [
             ...h,
             {
+              time: Date.now(),
               bytes: running.some((r) => r.speed != null) ? sum(running, 'speed') : 0,
               ops: running.some((r) => r.translogSpeed != null) ? sum(running, 'translogSpeed') : 0,
               active: running.length
@@ -568,27 +489,30 @@ export default function Recovery({ cluster }) {
           </EuiFlexItem>
         </EuiFlexGroup>
         <EuiSpacer />
-        <LineChart
+        <TimeSeriesChart
           title="Recovery speed (all active recoveries)"
           series={[{ label: 'bytes', color: '#54B399', values: history.map((p) => p.bytes) }]}
           max={maxBytes}
           format={formatRate}
+          times={history.map((p) => p.time)}
           emptyText="Enable auto refresh to collect speed samples."
         />
         <EuiSpacer size="s" />
-        <LineChart
+        <TimeSeriesChart
           title="Translog replay speed (all active recoveries)"
           series={[{ label: 'ops', color: '#6092C0', values: history.map((p) => p.ops) }]}
           max={maxOps}
           format={formatOps}
+          times={history.map((p) => p.time)}
           emptyText="Enable auto refresh to collect speed samples."
         />
         <EuiSpacer size="s" />
-        <LineChart
+        <TimeSeriesChart
           title="Active recoveries"
           series={[{ label: 'active', color: '#D36086', values: history.map((p) => p.active) }]}
           max={Math.max(1, ...history.map((p) => p.active))}
           format={formatNumber}
+          times={history.map((p) => p.time)}
           emptyText="Enable auto refresh to collect samples."
         />
         <EuiSpacer />

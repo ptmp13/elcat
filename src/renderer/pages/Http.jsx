@@ -21,6 +21,7 @@ import {
   EuiToolTip
 } from '@elastic/eui'
 import { useColumnsPicker } from '../ColumnsPicker'
+import AnimatedProgress from '../AnimatedProgress'
 
 const REFRESH_INTERVAL_MS = 5000
 const HTTP_PATH = '_nodes/stats/http?pretty'
@@ -193,16 +194,8 @@ function HistogramChart({ title, buckets, unit, fmt, color }) {
               display="block"
               anchorProps={{ style: { flex: 1 } }}
             >
-              <div style={{ background: 'rgba(128,128,128,0.15)', borderRadius: 3, height: 14 }}>
-                <div
-                  style={{
-                    width: `${(b.count / max) * 100}%`,
-                    minWidth: b.count > 0 ? 2 : 0,
-                    height: '100%',
-                    borderRadius: 3,
-                    background: color
-                  }}
-                />
+              <div>
+                <AnimatedProgress value={b.count} max={max} size="m" color={color} aria-label={label} />
               </div>
             </EuiToolTip>
             <div style={{ width: 90, flex: 'none', textAlign: 'right' }}>
@@ -439,16 +432,8 @@ function BarChart({ title, rows, valueField, format, color, onRowClick, rowClick
               <EuiText size="xs">{r.node}</EuiText>
             </div>
             <EuiToolTip content={`${r.node}: ${format(value)}`} display="block" anchorProps={{ style: { flex: 1 } }}>
-              <div style={{ background: 'rgba(128,128,128,0.15)', borderRadius: 3, height: 16 }}>
-                <div
-                  style={{
-                    width: `${(value / max) * 100}%`,
-                    minWidth: value > 0 ? 2 : 0,
-                    height: '100%',
-                    borderRadius: 3,
-                    background: color
-                  }}
-                />
+              <div>
+                <AnimatedProgress value={value} max={max} size="m" color={color} aria-label={r.node} />
               </div>
             </EuiToolTip>
             <div style={{ width: 90, flex: 'none', textAlign: 'right' }}>

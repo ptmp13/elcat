@@ -21,8 +21,8 @@ function buildHeaders(cluster) {
   return headers
 }
 
-// Performs a GET request against the given cluster and resolves with the parsed JSON body.
-function esGet(clusterName, requestPath) {
+// Performs a request against the given cluster and resolves with the parsed JSON body.
+function esRequest(method, clusterName, requestPath, body) {
   return new Promise((resolve, reject) => {
     let cluster
     try {
@@ -34,9 +34,15 @@ function esGet(clusterName, requestPath) {
 
     const url = buildUrl(cluster.address, requestPath)
     const isHttps = url.protocol === 'https:'
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8')
+    const headers = buildHeaders(cluster)
+    if (payload) {
+      headers['Content-Type'] = 'application/json'
+      headers['Content-Length'] = payload.length
+    }
     const options = {
-      method: 'GET',
-      headers: buildHeaders(cluster),
+      method,
+      headers,
       timeout: REQUEST_TIMEOUT_MS
     }
     if (isHttps && cluster.insecure) {
@@ -73,8 +79,14 @@ function esGet(clusterName, requestPath) {
       }
       reject(err)
     })
-    req.end()
+    req.end(payload || undefined)
   })
 }
 
-module.exports = { esGet }
+// Performs a GET request against the given cluster and resolves with the parsed JSON body.
+const esGet = (clusterName, requestPath) => esRequest('GET', clusterName, requestPath)
+
+// Performs a PUT request with a JSON body against the given cluster.
+const esPut = (clusterName, requestPath, body) => esRequest('PUT', clusterName, requestPath, body)
+
+module.exports = { esGet, esPut }
