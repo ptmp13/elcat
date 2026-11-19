@@ -31,7 +31,11 @@ import {
 import { useColumnsPicker } from '../ColumnsPicker'
 
 const REFRESH_INTERVAL_MS = 5000
-const STATS_PATH = '_stats?level=indices&filter_path=indices'
+
+// 'total' = primaries + replicas, 'primaries' = primary shards only; only the selected block is requested.
+// health, status and uuid are requested too: they are not part of the `total` / `primaries` blocks.
+const statsPath = (scope) =>
+  `_stats?level=indices&filter_path=indices.*.${scope},indices.*.health,indices.*.status,indices.*.uuid`
 
 const HEALTH_COLORS = { green: 'success', yellow: 'warning', red: 'danger' }
 
@@ -88,11 +92,15 @@ function formatMillis(ms) {
 
 const formatNumber = (n) => (n == null || Number.isNaN(n) ? '-' : Number(n).toLocaleString())
 
+const FLOAT_DIGITS = 3
+
+// values that are shown as 0 after rounding (e.g. 1.97e-15) are treated as zero
+const isNegligible = (n) => typeof n === 'number' && Math.abs(n) < 0.5 * 10 ** -FLOAT_DIGITS
+
 function formatFloat(n) {
   if (n == null || Number.isNaN(n)) return '-'
-  if (Number.isInteger(n)) return n.toLocaleString()
-  if (Math.abs(n) < 0.001) return n.toExponential(2)
-  return n.toLocaleString(undefined, { maximumSignificantDigits: 4 })
+  if (Number.isInteger(n) || isNegligible(n)) return Math.round(n).toLocaleString()
+  return n.toLocaleString(undefined, { maximumFractionDigits: FLOAT_DIGITS })
 }
 
 const isBytesKey = (key) => /(_in_bytes|_bytes)$/.test(key)
@@ -145,8 +153,6 @@ function flattenStats(response, scope) {
   const rows = []
   Object.entries((response && response.indices) || {}).forEach(([name, idx]) => {
     const st = idx[scope] || {}
-    const priShards = idx.primaries && idx.primaries.shard_stats && idx.primaries.shard_stats.total_count
-    const totShards = idx.total && idx.total.shard_stats && idx.total.shard_stats.total_count
     rows.push({
       index: name,
       uuid: idx.uuid || '',
@@ -155,8 +161,7 @@ function flattenStats(response, scope) {
       docs: st.docs && st.docs.count,
       deleted: st.docs && st.docs.deleted,
       size: st.store && st.store.size_in_bytes,
-      primaryShards: priShards,
-      replicaShards: totShards != null && priShards != null ? totShards - priShards : undefined,
+      shards: st.shard_stats && st.shard_stats.total_count,
       indexTotal: st.indexing && st.indexing.index_total,
       indexFailed: st.indexing && st.indexing.index_failed,
       writeLoad: st.indexing && st.indexing.write_load,
@@ -195,10 +200,7 @@ function Summary({ rows, loading, scope }) {
       {stat(formatNumber(rows.length), 'Indices')}
       {stat(formatNumber(sumOf(rows, 'docs')), primariesOnly ? 'Documents (primaries)' : 'Documents (total)')}
       {stat(formatBytes(sumOf(rows, 'size')), primariesOnly ? 'Primary size' : 'Total size')}
-      {stat(
-        `${formatNumber(sumOf(rows, 'primaryShards'))} + ${formatNumber(sumOf(rows, 'replicaShards'))}`,
-        'Primary + replica shards'
-      )}
+      {stat(formatNumber(sumOf(rows, 'shards')), primariesOnly ? 'Primary shards' : 'Shards (primaries + replicas)')}
       <EuiFlexItem style={{ minWidth: 150 }}>
         <EuiPanel hasShadow={false} hasBorder>
           <EuiFlexGroup direction="column" gutterSize="xs" responsive={false}>
@@ -230,13 +232,7 @@ function SectionPanel({ title, items }) {
   )
 }
 
-const SCOPE_OPTIONS = [
-  { id: 'primaries', label: 'Primaries' },
-  { id: 'total', label: 'Total (primaries + replicas)' }
-]
-
-function IndexFlyout({ row, initialScope, onClose }) {
-  const [scope, setScope] = useState(initialScope)
+function IndexFlyout({ row, scope, onClose }) {
   const [hideZero, setHideZero] = useState(false)
   const stats = row.raw[scope] || {}
 
@@ -292,18 +288,12 @@ function IndexFlyout({ row, initialScope, onClose }) {
             formatBytes(stats.store && stats.store.size_in_bytes),
             scope === 'primaries' ? 'Primary size' : 'Total size'
           )}
-          {headline(`${formatNumber(row.primaryShards)} + ${formatNumber(row.replicaShards)}`, 'Primary + replica')}
+          {headline(formatNumber(row.shards), scope === 'primaries' ? 'Primary shards' : 'Shards (primaries + replicas)')}
         </EuiFlexGroup>
         <EuiSpacer />
         <EuiFlexGroup gutterSize="m" alignItems="center" wrap responsive={false}>
           <EuiFlexItem grow={false}>
-            <EuiButtonGroup
-              legend="Statistics scope"
-              options={SCOPE_OPTIONS}
-              idSelected={scope}
-              onChange={setScope}
-              buttonSize="compressed"
-            />
+            <EuiBadge color="hollow">{scope === 'primaries' ? 'primaries' : 'total'}</EuiBadge>
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
             <EuiSwitch label="Hide zero values" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} />
@@ -335,7 +325,12 @@ function IndexFlyout({ row, initialScope, onClose }) {
   )
 }
 
-const TOP_N = 10
+const TOP_N_KEY = 'elcat.indices.topN'
+const TOP_N_OPTIONS = [10, 15, 20, 25, 30, 35, 40, 45, 50].map((n) => ({ value: n, text: String(n) }))
+const loadTopN = () => {
+  const n = Number(localStorage.getItem(TOP_N_KEY))
+  return n >= 10 && n <= 50 ? n : 10
+}
 const fieldId = (path) => path.join('__')
 
 // section keys present in the selected scope: known sections first, then the unknown ones
@@ -396,6 +391,11 @@ function TopBars({ items, metric }) {
 function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
   const [hideZero, setHideZero] = useState(true)
   const [metricId, setMetricId] = useState('')
+  const [topN, setTopN] = useState(loadTopN)
+  const changeTopN = (n) => {
+    localStorage.setItem(TOP_N_KEY, String(n))
+    setTopN(n)
+  }
 
   const { items, leaves } = useMemo(() => {
     const leafMap = new Map()
@@ -414,7 +414,8 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
     return { items: list, leaves: [...leafMap.values()] }
   }, [rows, scope, sectionKey])
 
-  const nonZero = (leaf) => items.some((it) => it[leaf.id] != null && it[leaf.id] !== 0 && it[leaf.id] !== false)
+  const nonZero = (leaf) =>
+    items.some((it) => it[leaf.id] != null && it[leaf.id] !== 0 && it[leaf.id] !== false && !isNegligible(it[leaf.id]))
   const numeric = leaves.filter((l) => items.some((it) => typeof it[l.id] === 'number'))
   const metricChoices = hideZero ? numeric.filter(nonZero) : numeric
   const metric =
@@ -426,9 +427,9 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
   const top = metric
     ? items
         .map((it) => ({ index: it.index, value: it[metric.id] }))
-        .filter((i) => typeof i.value === 'number' && i.value > 0)
+        .filter((i) => typeof i.value === 'number' && i.value > 0 && !isNegligible(i.value))
         .sort((a, b) => b.value - a.value)
-        .slice(0, TOP_N)
+        .slice(0, topN)
     : []
 
   const columns = useMemo(
@@ -475,7 +476,21 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
             <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
               <EuiFlexItem grow={false}>
                 <EuiTitle size="xxs">
-                  <h4>Top {TOP_N} indices by</h4>
+                  <h4>Top</h4>
+                </EuiTitle>
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSelect
+                  compressed
+                  aria-label="Number of indices"
+                  options={TOP_N_OPTIONS}
+                  value={topN}
+                  onChange={(e) => changeTopN(Number(e.target.value))}
+                />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiTitle size="xxs">
+                  <h4>indices by</h4>
                 </EuiTitle>
               </EuiFlexItem>
               <EuiFlexItem grow={false}>
@@ -548,8 +563,7 @@ function buildColumns(onOpen) {
     num('docs', 'Docs'),
     num('deleted', 'Deleted docs'),
     bytes('size', 'Size'),
-    num('primaryShards', 'Primary shards'),
-    num('replicaShards', 'Replica shards'),
+    num('shards', 'Shards'),
     num('indexTotal', 'Indexed'),
     num('indexFailed', 'Index failed'),
     num('writeLoad', 'Write load', { render: formatFloat }),
@@ -603,10 +617,13 @@ const PAGE_SCOPE_OPTIONS = [
 ]
 
 export default function Indices({ cluster }) {
-  const [response, setResponse] = useState(null)
+  const [response, setResponse] = useState(null) // { scope, data }
   const [scope, setScope] = useState('total')
   const [tab, setTab] = useState('overview')
-  const rows = useMemo(() => flattenStats(response, scope), [response, scope])
+  const rows = useMemo(
+    () => (response && response.scope === scope ? flattenStats(response.data, scope) : []),
+    [response, scope]
+  )
   const sections = useMemo(() => sectionList(rows, scope), [rows, scope])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -619,15 +636,15 @@ export default function Indices({ cluster }) {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await window.elcat.get(cluster.name, STATS_PATH)
-      setResponse(res)
+      const res = await window.elcat.get(cluster.name, statsPath(scope))
+      setResponse({ scope, data: res })
       setError(null)
     } catch (e) {
       setError(e.message)
     } finally {
       setLoading(false)
     }
-  }, [cluster.name])
+  }, [cluster.name, scope])
 
   useEffect(() => {
     load()
@@ -667,7 +684,7 @@ export default function Indices({ cluster }) {
     <>
       <EuiPageTemplate.Header
         pageTitle="Indices"
-        description={`GET ${STATS_PATH} · ${cluster.name} (${cluster.address})`}
+        description={`GET ${statsPath(scope)} · ${cluster.name} (${cluster.address})`}
         rightSideItems={[
           <EuiButton key="refresh" iconType="refresh" onClick={load} isLoading={loading}>
             Refresh
@@ -750,7 +767,7 @@ export default function Indices({ cluster }) {
         <IndexFlyout
           key={selectedRow.index}
           row={selectedRow}
-          initialScope={scope}
+          scope={scope}
           onClose={() => setSelected(null)}
         />
       )}
