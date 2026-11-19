@@ -268,7 +268,7 @@ function SectionPanel({ title, items }) {
 }
 
 function IndexFlyout({ row, scope, onClose }) {
-  const [hideZero, setHideZero] = useState(false)
+  const [hideZero, setHideZero] = useState(true)
   const stats = row.raw[scope] || {}
 
   const known = SECTIONS.map(([key]) => key)
@@ -451,50 +451,50 @@ const topOf = (items, getValue, n) =>
     .sort((a, b) => b.value - a.value)
     .slice(0, n)
 
-// A grid of bar charts, one per average metric: top N indices by that metric
-// charts: [{ id, title, key, items: [{ index, value }] }]
-function AvgCharts({ title, charts, topN, onTopN }) {
-  if (charts.length === 0) return null
+// Controls shared by all dashboards: number of indices per chart and hiding empty charts
+function DashboardControls({ topN, onTopN, hideEmpty, onHideEmpty, leading }) {
+  return (
+    <EuiFlexGroup gutterSize="m" alignItems="center" wrap responsive={false}>
+      {leading}
+      <EuiFlexItem grow={false}>
+        <EuiText size="s">Top</EuiText>
+      </EuiFlexItem>
+      <EuiFlexItem grow={false}>
+        <EuiSelect
+          compressed
+          aria-label="Number of indices"
+          options={TOP_N_OPTIONS}
+          value={topN}
+          onChange={(e) => onTopN(Number(e.target.value))}
+        />
+      </EuiFlexItem>
+      <EuiFlexItem grow={false}>
+        <EuiText size="s" color="subdued">
+          indices per metric · click an index to see all its statistics
+        </EuiText>
+      </EuiFlexItem>
+      <EuiFlexItem grow={false}>
+        <EuiSwitch label="Hide empty charts" checked={hideEmpty} onChange={(e) => onHideEmpty(e.target.checked)} />
+      </EuiFlexItem>
+    </EuiFlexGroup>
+  )
+}
+
+// Coloured heading of a group of charts
+function GroupHeader({ icon, title, color }) {
   return (
     <>
-      <EuiPanel hasShadow={false} hasBorder>
-        <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-          <EuiFlexItem grow={false}>
-            <EuiTitle size="xxs">
-              <h4>{title} · top</h4>
-            </EuiTitle>
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiSelect
-              compressed
-              aria-label="Number of indices"
-              options={TOP_N_OPTIONS}
-              value={topN}
-              onChange={(e) => onTopN(Number(e.target.value))}
-            />
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiTitle size="xxs">
-              <h4>indices</h4>
-            </EuiTitle>
-          </EuiFlexItem>
-        </EuiFlexGroup>
-        <EuiSpacer size="s" />
-        <EuiFlexGrid columns={2} gutterSize="m">
-          {charts.map((c) => (
-            <EuiFlexItem key={c.id}>
-              <EuiPanel hasShadow={false} hasBorder paddingSize="s">
-                <EuiTitle size="xxs">
-                  <h5>{c.title}</h5>
-                </EuiTitle>
-                <EuiSpacer size="xs" />
-                <TopBars items={c.items} metric={{ key: c.key }} labelWidth={160} valueWidth={80} />
-              </EuiPanel>
-            </EuiFlexItem>
-          ))}
-        </EuiFlexGrid>
-      </EuiPanel>
-      <EuiSpacer />
+      <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+        <EuiFlexItem grow={false}>
+          <EuiIcon type={icon} size="l" color={color} />
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiTitle size="s">
+            <h3>{title}</h3>
+          </EuiTitle>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+      <div style={{ height: 3, width: 48, background: color, borderRadius: 2, margin: '6px 0 12px' }} />
     </>
   )
 }
@@ -611,28 +611,7 @@ function OverviewDashboard({ rows, onOpen }) {
 
   return (
     <>
-      <EuiFlexGroup gutterSize="m" alignItems="center" wrap responsive={false}>
-        <EuiFlexItem grow={false}>
-          <EuiText size="s">Top</EuiText>
-        </EuiFlexItem>
-        <EuiFlexItem grow={false}>
-          <EuiSelect
-            compressed
-            aria-label="Number of indices"
-            options={TOP_N_OPTIONS}
-            value={topN}
-            onChange={(e) => changeTopN(Number(e.target.value))}
-          />
-        </EuiFlexItem>
-        <EuiFlexItem grow={false}>
-          <EuiText size="s" color="subdued">
-            indices per metric · click an index to see all its statistics
-          </EuiText>
-        </EuiFlexItem>
-        <EuiFlexItem grow={false}>
-          <EuiSwitch label="Hide empty charts" checked={hideEmpty} onChange={(e) => setHideEmpty(e.target.checked)} />
-        </EuiFlexItem>
-      </EuiFlexGroup>
+      <DashboardControls topN={topN} onTopN={changeTopN} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} />
       <EuiSpacer />
       {rows.length === 0 && (
         <EuiText size="s" color="subdued">
@@ -644,17 +623,7 @@ function OverviewDashboard({ rows, onOpen }) {
           const color = euiTheme.colors[g.color]
           return (
             <React.Fragment key={g.id}>
-              <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-                <EuiFlexItem grow={false}>
-                  <EuiIcon type={g.icon} size="l" color={color} />
-                </EuiFlexItem>
-                <EuiFlexItem grow={false}>
-                  <EuiTitle size="s">
-                    <h3>{g.title}</h3>
-                  </EuiTitle>
-                </EuiFlexItem>
-              </EuiFlexGroup>
-              <div style={{ height: 3, width: 48, background: color, borderRadius: 2, margin: '6px 0 12px' }} />
+              <GroupHeader icon={g.icon} title={g.title} color={color} />
               {g.cards.length === 0 ? (
                 <EuiText size="s" color="subdued">
                   <p>All values are zero.</p>
@@ -683,10 +652,30 @@ function OverviewDashboard({ rows, onOpen }) {
   )
 }
 
-// One statistics section (bulk, completion, fielddata, ...) for all indices: a bar chart and a table
+// kind of a leaf of a statistics section -> group of charts
+const LEAF_GROUPS = [
+  { id: 'count', title: 'Counters', icon: 'bolt', color: 'success' },
+  { id: 'avg', title: 'Averages', icon: 'clock', color: 'accent' },
+  { id: 'time', title: 'Time spent', icon: 'hourglass', color: 'warning' },
+  { id: 'size', title: 'Sizes', icon: 'storage', color: 'primary' }
+]
+
+function leafKind(key) {
+  if (key.startsWith('avg_')) return 'avg'
+  if (isBytesKey(key)) return 'size'
+  if (isMillisKey(key)) return 'time'
+  return 'count'
+}
+
+// values that make sense to add up over all indices (not averages, loads, ages, timestamps)
+const isAdditive = (key) =>
+  !key.startsWith('avg_') && !/load|age$|timestamp|^current|_current$/.test(key)
+
+// One statistics section (search, merges, refresh, ...): cards with top-N charts, one per metric
 function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
+  const { euiTheme } = useEuiTheme()
+  const [view, setView] = useState('table')
   const [hideZero, setHideZero] = useState(true)
-  const [metricId, setMetricId] = useState('')
   const [topN, setTopN] = useState(loadTopN)
   const changeTopN = (n) => {
     localStorage.setItem(TOP_N_KEY, String(n))
@@ -710,28 +699,24 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
     return { items: list, leaves: [...leafMap.values()] }
   }, [rows, scope, sectionKey])
 
+  const groups = LEAF_GROUPS.map((g) => ({
+    ...g,
+    cards: leaves
+      .filter((l) => leafKind(l.key) === g.id && items.some((it) => typeof it[l.id] === 'number'))
+      .map((l) => ({
+        id: l.id,
+        title: l.path.map(humanize).join(' › '),
+        format: (v) => formatValue(l.key, v),
+        total: isAdditive(l.key) ? items.reduce((acc, it) => acc + (Number(it[l.id]) || 0), 0) : null,
+        items: topOf(items, (it) => it[l.id], topN)
+      }))
+      .filter((c) => !hideZero || c.items.length > 0)
+  }))
+  const visibleGroups = groups.filter((g) => g.cards.length > 0)
+
   const nonZero = (leaf) =>
     items.some((it) => it[leaf.id] != null && it[leaf.id] !== 0 && it[leaf.id] !== false && !isNegligible(it[leaf.id]))
-  const numeric = leaves.filter((l) => items.some((it) => typeof it[l.id] === 'number'))
-  const metricChoices = hideZero ? numeric.filter(nonZero) : numeric
-  const metric =
-    metricChoices.find((l) => l.id === metricId) || numeric.find(nonZero) || numeric[0]
-  // nothing to choose from when every metric of the section is zero
-  const allZero = !numeric.some(nonZero)
   const shownLeaves = hideZero ? leaves.filter(nonZero) : leaves
-
-  const top = metric ? topOf(items, (it) => it[metric.id], topN) : []
-
-  // every average metric of the section (avg_*_time_in_millis, avg_size_in_bytes, ...) gets its own chart
-  const avgCharts = leaves
-    .filter((l) => l.key.startsWith('avg_') && numeric.includes(l) && (!hideZero || nonZero(l)))
-    .map((l) => ({
-      id: l.id,
-      title: l.path.map(humanize).join(' › '),
-      key: l.key,
-      items: topOf(items, (it) => it[l.id], topN)
-    }))
-
   const columns = useMemo(
     () => [
       {
@@ -753,78 +738,91 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
   )
   const cols = useColumnsPicker(`elcat.indices.section.${sectionKey}.columns`, columns, ['index'])
 
+  const viewSwitch = (
+    <EuiButtonGroup
+      legend="View"
+      options={[
+        { id: 'table', label: 'Table' },
+        { id: 'charts', label: 'Charts' }
+      ]}
+      idSelected={view}
+      onChange={setView}
+      buttonSize="compressed"
+    />
+  )
+
+  if (view === 'table') {
+    return (
+      <>
+        <EuiFlexGroup gutterSize="m" alignItems="center" wrap responsive={false}>
+          <EuiFlexItem grow={false}>{viewSwitch}</EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <EuiSwitch
+              label="Hide columns with only zero values"
+              checked={hideZero}
+              onChange={(e) => setHideZero(e.target.checked)}
+            />
+          </EuiFlexItem>
+        </EuiFlexGroup>
+        <EuiSpacer />
+        <EuiInMemoryTable
+          tableCaption={`${title} statistics per index`}
+          items={cols.applyExclude(items)}
+          itemId="index"
+          columns={cols.visibleColumns}
+          search={{ box: { incremental: true, placeholder: 'Search indices…' }, toolsRight: cols.tools }}
+          sorting={{ sort: { field: 'index', direction: 'asc' } }}
+          pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}
+          loading={loading && items.length === 0}
+          message={loading ? 'Loading…' : 'No data'}
+        />
+      </>
+    )
+  }
+
   return (
     <>
-      <EuiFlexGroup gutterSize="m" alignItems="center" wrap responsive={false}>
-        <EuiFlexItem grow={false}>
-          <EuiTitle size="xs">
-            <h3>{title}</h3>
-          </EuiTitle>
-        </EuiFlexItem>
-        <EuiFlexItem grow={false}>
-          <EuiSwitch
-            label="Hide columns with only zero values"
-            checked={hideZero}
-            onChange={(e) => setHideZero(e.target.checked)}
-          />
-        </EuiFlexItem>
-      </EuiFlexGroup>
-      <EuiSpacer size="m" />
-      {metric && (
-        <>
-          <EuiPanel hasShadow={false} hasBorder>
-            <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-              <EuiFlexItem grow={false}>
-                <EuiTitle size="xxs">
-                  <h4>Top</h4>
-                </EuiTitle>
-              </EuiFlexItem>
-              <EuiFlexItem grow={false}>
-                <EuiSelect
-                  compressed
-                  aria-label="Number of indices"
-                  options={TOP_N_OPTIONS}
-                  value={topN}
-                  onChange={(e) => changeTopN(Number(e.target.value))}
-                />
-              </EuiFlexItem>
-              <EuiFlexItem grow={false}>
-                <EuiTitle size="xxs">
-                  <h4>indices by</h4>
-                </EuiTitle>
-              </EuiFlexItem>
-              <EuiFlexItem grow={false}>
-                <EuiSelect
-                  compressed
-                  aria-label="Metric"
-                  options={(metricChoices.length ? metricChoices : [metric]).map((l) => ({
-                    value: l.id,
-                    text: l.path.map(humanize).join(' › ')
-                  }))}
-                  value={metric.id}
-                  disabled={allZero}
-                  onChange={(e) => setMetricId(e.target.value)}
-                />
-              </EuiFlexItem>
-            </EuiFlexGroup>
-            <EuiSpacer size="s" />
-            <TopBars items={top} metric={metric} />
-          </EuiPanel>
-          <EuiSpacer />
-        </>
-      )}
-      <AvgCharts title={`${title} averages`} charts={avgCharts} topN={topN} onTopN={changeTopN} />
-      <EuiInMemoryTable
-        tableCaption={`${title} statistics per index`}
-        items={cols.applyExclude(items)}
-        itemId="index"
-        columns={cols.visibleColumns}
-        search={{ box: { incremental: true, placeholder: 'Search indices…' }, toolsRight: cols.tools }}
-        sorting={{ sort: { field: 'index', direction: 'asc' } }}
-        pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}
-        loading={loading && items.length === 0}
-        message={loading ? 'Loading…' : 'No data'}
+      <DashboardControls
+        topN={topN}
+        onTopN={changeTopN}
+        hideEmpty={hideZero}
+        onHideEmpty={setHideZero}
+        leading={<EuiFlexItem grow={false}>{viewSwitch}</EuiFlexItem>}
       />
+      <EuiSpacer />
+      {items.length === 0 && (
+        <EuiText size="s" color="subdued">
+          <p>No data.</p>
+        </EuiText>
+      )}
+      {items.length > 0 && visibleGroups.length === 0 && (
+        <EuiText size="s" color="subdued">
+          <p>All values are zero.</p>
+        </EuiText>
+      )}
+      {visibleGroups.map((g) => {
+        const color = euiTheme.colors[g.color]
+        return (
+          <React.Fragment key={g.id}>
+            <GroupHeader icon={g.icon} title={`${title} · ${g.title.toLowerCase()}`} color={color} />
+            <EuiFlexGrid columns={3} gutterSize="m">
+              {g.cards.map((c) => (
+                <EuiFlexItem key={c.id}>
+                  <MetricCard
+                    title={c.title}
+                    items={c.items}
+                    total={c.total}
+                    format={c.format}
+                    color={color}
+                    onOpen={onOpen}
+                  />
+                </EuiFlexItem>
+              ))}
+            </EuiFlexGrid>
+            <EuiSpacer size="xl" />
+          </React.Fragment>
+        )
+      })}
     </>
   )
 }
