@@ -1,7 +1,7 @@
 const path = require('path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { loadConfig } = require('./config')
-const { esGet, esPut } = require('./elastic')
+const { esGet, esPut, esPost } = require('./elastic')
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -39,6 +39,7 @@ app.whenReady().then(() => {
   })
   handle('es:get', (cluster, requestPath) => esGet(cluster, requestPath))
   handle('es:put', (cluster, requestPath, body) => esPut(cluster, requestPath, body))
+  handle('es:post', (cluster, requestPath, body) => esPost(cluster, requestPath, body))
 
   createWindow()
   app.on('activate', () => {

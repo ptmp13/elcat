@@ -2,10 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   EuiBadge,
   EuiButton,
+  EuiAccordion,
+  EuiBasicTable,
   EuiCallOut,
+  EuiCodeBlock,
+  EuiDescriptionList,
   EuiFlexGroup,
   EuiFlexItem,
   EuiInMemoryTable,
+  EuiModal,
+  EuiModalBody,
+  EuiModalFooter,
+  EuiModalHeader,
+  EuiModalHeaderTitle,
   EuiPageTemplate,
   EuiPanel,
   EuiSpacer,
@@ -58,6 +67,7 @@ const RECOVERY_ACTIVE_PATH = '_recovery?active_only=true'
 const ROUTING_PATH =
   '_cluster/state/routing_table?filter_path=routing_table.indices.*.shards.*.index,routing_table.indices.*.shards.*.shard,routing_table.indices.*.shards.*.primary,routing_table.indices.*.shards.*.state,routing_table.indices.*.shards.*.node,routing_table.indices.*.shards.*.relocating_node,routing_table.indices.*.shards.*.unassigned_info'
 const NODES_PATH = '_nodes?filter_path=nodes.*.name'
+const EXPLAIN_PATH = '_cluster/allocation/explain'
 
 function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) return '-'
@@ -201,6 +211,266 @@ function flattenPending(routing, nodes, recoveryRows) {
   return rows
 }
 
+const DECISION_COLORS = {
+  YES: 'success',
+  ALWAYS: 'success',
+  NO: 'danger',
+  NEVER: 'danger',
+  THROTTLE: 'warning',
+  THROTTLED: 'warning',
+  NOT_PREFERRED: 'warning',
+  WORSE_BALANCE: 'warning',
+  AWAITING_INFO: 'warning',
+  ALLOCATION_DELAYED: 'warning',
+  NO_VALID_SHARD_COPY: 'danger',
+  NO_ATTEMPT: 'danger',
+  DECIDERS_NO: 'danger',
+  DECIDERS_THROTTLED: 'warning',
+  FETCHING_SHARD_DATA: 'warning'
+}
+
+const decisionColor = (d) => DECISION_COLORS[String(d).toUpperCase()] || 'hollow'
+const decisionBadge = (d) => (d == null ? '-' : <EuiBadge color={decisionColor(d)}>{String(d)}</EuiBadge>)
+
+const DECIDER_COLUMNS = [
+  { field: 'decider', name: 'Decider', width: '240px', render: (v) => <code>{v}</code> },
+  { field: 'decision', name: 'Decision', width: '120px', render: decisionBadge },
+  { field: 'explanation', name: 'Explanation', render: (v) => <span style={{ wordBreak: 'break-word' }}>{v}</span> }
+]
+
+// Blocking deciders first
+function DecidersTable({ deciders }) {
+  const items = [...(deciders || [])].sort((a, b) => (a.decision === 'YES') - (b.decision === 'YES'))
+  if (items.length === 0) return null
+  return <EuiBasicTable tableCaption="Allocation deciders" items={items} columns={DECIDER_COLUMNS} />
+}
+
+function SectionTitle({ children }) {
+  return (
+    <>
+      <EuiTitle size="xs">
+        <h4>{children}</h4>
+      </EuiTitle>
+      <EuiSpacer size="s" />
+    </>
+  )
+}
+
+function NodeDecision({ node }) {
+  const attributes = Object.entries(node.node_attributes || {})
+  const store = node.store
+  return (
+    <EuiPanel hasShadow={false} hasBorder paddingSize="m">
+      <EuiFlexGroup alignItems="center" gutterSize="s" wrap responsive={false}>
+        <EuiFlexItem grow={false}>
+          <EuiText size="s">
+            <strong>{node.node_name || node.node_id}</strong>
+          </EuiText>
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>{decisionBadge(node.node_decision)}</EuiFlexItem>
+        {node.weight_ranking != null && (
+          <EuiFlexItem grow={false}>
+            <EuiBadge color="hollow">weight rank {node.weight_ranking}</EuiBadge>
+          </EuiFlexItem>
+        )}
+        {node.transport_address && (
+          <EuiFlexItem grow={false}>
+            <EuiText size="xs" color="subdued">
+              {node.transport_address}
+            </EuiText>
+          </EuiFlexItem>
+        )}
+      </EuiFlexGroup>
+      {(attributes.length > 0 || store) && (
+        <>
+          <EuiSpacer size="xs" />
+          <EuiFlexGroup gutterSize="xs" wrap responsive={false}>
+            {attributes.map(([k, v]) => (
+              <EuiFlexItem key={k} grow={false}>
+                <EuiBadge color="hollow">
+                  {k}: {String(v)}
+                </EuiBadge>
+              </EuiFlexItem>
+            ))}
+            {store && store.found != null && (
+              <EuiFlexItem grow={false}>
+                <EuiBadge color={store.found ? 'success' : 'default'}>{store.found ? 'has shard copy' : 'no shard copy'}</EuiBadge>
+              </EuiFlexItem>
+            )}
+            {store && store.in_sync != null && (
+              <EuiFlexItem grow={false}>
+                <EuiBadge color={store.in_sync ? 'success' : 'warning'}>{store.in_sync ? 'in sync' : 'not in sync'}</EuiBadge>
+              </EuiFlexItem>
+            )}
+            {store && store.matching_size_in_bytes != null && (
+              <EuiFlexItem grow={false}>
+                <EuiBadge color="hollow">matching {formatBytes(store.matching_size_in_bytes)}</EuiBadge>
+              </EuiFlexItem>
+            )}
+          </EuiFlexGroup>
+        </>
+      )}
+      {node.deciders && node.deciders.length > 0 && (
+        <>
+          <EuiSpacer size="s" />
+          <DecidersTable deciders={node.deciders} />
+        </>
+      )}
+    </EuiPanel>
+  )
+}
+
+const CAN_ALLOCATE_COLORS = {
+  yes: 'success',
+  no: 'danger',
+  throttled: 'warning',
+  awaiting_info: 'warning',
+  allocation_delayed: 'warning',
+  no_valid_shard_copy: 'danger'
+}
+
+// Readable view of the _cluster/allocation/explain response
+function ExplainResult({ data }) {
+  if (data == null || typeof data !== 'object') return null
+  const info = data.unassigned_info || {}
+  const overview = [
+    { title: 'Index', description: data.index },
+    { title: 'Shard', description: data.shard },
+    {
+      title: 'Role',
+      description: data.primary == null ? null : <EuiBadge color={data.primary ? 'primary' : 'default'}>{data.primary ? 'primary' : 'replica'}</EuiBadge>
+    },
+    {
+      title: 'Current state',
+      description: data.current_state ? <EuiBadge color={data.current_state === 'unassigned' ? 'danger' : 'warning'}>{data.current_state}</EuiBadge> : null
+    },
+    { title: 'Current node', description: data.current_node && (data.current_node.name || data.current_node.id) },
+    { title: 'Unassigned reason', description: info.reason },
+    { title: 'Unassigned at', description: info.at },
+    { title: 'Last allocation status', description: info.last_allocation_status },
+    { title: 'Details', description: info.details }
+  ].filter((i) => i.description != null && i.description !== '')
+
+  const remain = data.can_remain_decision
+  const nodes = data.node_allocation_decisions || []
+
+  return (
+    <>
+      {data.can_allocate && (
+        <>
+          <EuiCallOut title={`Can allocate: ${data.can_allocate}`} color={CAN_ALLOCATE_COLORS[data.can_allocate] || 'primary'} iconType="question" size="s">
+            {data.allocate_explanation && <p>{data.allocate_explanation}</p>}
+          </EuiCallOut>
+          <EuiSpacer size="m" />
+        </>
+      )}
+      {overview.length > 0 && (
+        <>
+          <EuiDescriptionList type="column" compressed columnWidths={[1, 3]} listItems={overview} />
+          <EuiSpacer size="m" />
+        </>
+      )}
+      {remain && (
+        <>
+          <SectionTitle>Can remain on the current node {decisionBadge(remain.decision)}</SectionTitle>
+          <DecidersTable deciders={remain.deciders} />
+          <EuiSpacer size="m" />
+        </>
+      )}
+      {data.can_rebalance_cluster && (
+        <>
+          <SectionTitle>Rebalance {decisionBadge(data.can_rebalance_cluster)}</SectionTitle>
+          {data.rebalance_explanation && (
+            <EuiText size="s">
+              <p>{data.rebalance_explanation}</p>
+            </EuiText>
+          )}
+          {data.can_rebalance_cluster_decisions && <DecidersTable deciders={data.can_rebalance_cluster_decisions} />}
+          {data.can_rebalance_to_other_node && (
+            <EuiText size="s">
+              <p>To another node: {decisionBadge(data.can_rebalance_to_other_node)}</p>
+            </EuiText>
+          )}
+          <EuiSpacer size="m" />
+        </>
+      )}
+      {nodes.length > 0 && (
+        <>
+          <SectionTitle>Decisions per node ({nodes.length})</SectionTitle>
+          {nodes.map((n, i) => (
+            <React.Fragment key={n.node_id || i}>
+              <NodeDecision node={n} />
+              <EuiSpacer size="s" />
+            </React.Fragment>
+          ))}
+        </>
+      )}
+    </>
+  )
+}
+
+// Result of _cluster/allocation/explain. `shard` is null for the cluster's first unassigned shard (no request body).
+function ExplainModal({ cluster, shard, onClose }) {
+  const [state, setState] = useState({ loading: true, data: null, error: null })
+
+  useEffect(() => {
+    let cancelled = false
+    setState({ loading: true, data: null, error: null })
+    const request = shard
+      ? window.elcat.post(cluster.name, EXPLAIN_PATH, { index: shard.index, shard: shard.shard, primary: shard.primary === 'primary' })
+      : window.elcat.get(cluster.name, EXPLAIN_PATH)
+    request
+      .then((data) => !cancelled && setState({ loading: false, data, error: null }))
+      .catch((e) => !cancelled && setState({ loading: false, data: null, error: e.message }))
+    return () => {
+      cancelled = true
+    }
+  }, [cluster.name, shard])
+
+  const { loading, data, error } = state
+  const title = shard
+    ? `Why? ${shard.index} [${shard.shard}] ${shard.primary === 'primary' ? 'P' : 'R'}`
+    : 'Why? First unassigned shard'
+
+  return (
+    <EuiModal onClose={onClose} style={{ width: 1000, maxWidth: '95vw' }}>
+      <EuiModalHeader>
+        <EuiModalHeaderTitle>{title}</EuiModalHeaderTitle>
+      </EuiModalHeader>
+      <EuiModalBody>
+        <EuiText size="xs" color="subdued">
+          <p>
+            {shard ? 'POST' : 'GET'} {EXPLAIN_PATH}
+            {shard ? ` ${JSON.stringify({ index: shard.index, shard: shard.shard, primary: shard.primary === 'primary' })}` : ''}
+          </p>
+        </EuiText>
+        <EuiSpacer size="s" />
+        {loading && <EuiText size="s">Loading…</EuiText>}
+        {error && (
+          <EuiCallOut title="Request failed" color="danger" iconType="warning" size="s">
+            <p style={{ whiteSpace: 'pre-wrap' }}>{error}</p>
+          </EuiCallOut>
+        )}
+        {data && (
+          <>
+            <ExplainResult data={data} />
+            <EuiAccordion id="explain-raw-json" buttonContent="Raw JSON" paddingSize="s">
+              <EuiCodeBlock language="json" fontSize="s" paddingSize="m" isCopyable overflowHeight={400}>
+                {JSON.stringify(data, null, 2)}
+              </EuiCodeBlock>
+            </EuiAccordion>
+          </>
+        )}
+      </EuiModalBody>
+      <EuiModalFooter>
+        <EuiButton onClick={onClose} fill>
+          Close
+        </EuiButton>
+      </EuiModalFooter>
+    </EuiModal>
+  )
+}
+
 // One labelled progress bar with the percentage on its right
 function ProgressBar({ title, percent, color, tooltip }) {
   const value = Math.max(0, Math.min(100, percent || 0))
@@ -326,7 +596,7 @@ const columns = [
 
 const PENDING_STATE_COLORS = { UNASSIGNED: 'danger', INITIALIZING: 'warning' }
 
-const pendingColumns = [
+const makePendingColumns = (onExplain) => [
   { field: 'index', name: 'Index', sortable: true },
   { field: 'shard', name: 'Shard', sortable: true, dataType: 'number', width: '80px' },
   {
@@ -347,7 +617,16 @@ const pendingColumns = [
   { field: 'stage', name: 'Recovery stage', sortable: true, render: (v) => (v ? <EuiBadge color={STAGE_COLORS[v] || 'hollow'}>{v}</EuiBadge> : '-') },
   { field: 'bytesPercent', name: 'Bytes %', sortable: true, dataType: 'number', render: formatPercent },
   { field: 'reason', name: 'Unassigned reason', sortable: true, render: (v) => v || '-' },
-  { field: 'details', name: 'Details', render: (v) => v || '-' }
+  { field: 'details', name: 'Details', render: (v) => v || '-' },
+  {
+    name: 'Why?',
+    width: '110px',
+    render: (row) => (
+      <EuiButton size="s" iconType="question" onClick={() => onExplain(row)}>
+        Show why?
+      </EuiButton>
+    )
+  }
 ]
 
 const sum = (rows, field) => rows.reduce((acc, r) => acc + (r[field] || 0), 0)
@@ -361,7 +640,9 @@ export default function Recovery({ cluster }) {
   const [pendingError, setPendingError] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [activeOnly, setActiveOnly] = useState(false)
+  const [explain, setExplain] = useState(null) // { shard } while the explain dialog is open
   const previous = useRef(null)
+  const pendingColumns = useMemo(() => makePendingColumns((shard) => setExplain({ shard })), [])
   const { visibleColumns, tools, applyExclude } = useColumnsPicker('elcat.recovery.columns', columns, ['index'])
   const path = activeOnly ? RECOVERY_ACTIVE_PATH : RECOVERY_PATH
 
@@ -454,9 +735,13 @@ export default function Recovery({ cluster }) {
             onClick={() => setActiveOnly((v) => !v)}
           >
             Only Active
+          </EuiButton>,
+          <EuiButton key="explain" iconType="question" onClick={() => setExplain({ shard: null })}>
+            Show why?
           </EuiButton>
         ]}
       />
+      {explain && <ExplainModal cluster={cluster} shard={explain.shard} onClose={() => setExplain(null)} />}
       <EuiPageTemplate.Section>
         {error && (
           <>

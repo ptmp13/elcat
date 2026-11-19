@@ -1,5 +1,5 @@
 import React from 'react'
-import { EuiBadge, EuiToolTip } from '@elastic/eui'
+import { EuiIcon, EuiToolTip, useEuiTheme } from '@elastic/eui'
 
 export const SETTINGS_STATUS_PATH = '_cluster/settings?flat_settings=true'
 
@@ -21,17 +21,54 @@ export function parseRoutingStatus(response) {
   }
 }
 
-const LABEL_STYLE = { opacity: 0.75, fontWeight: 400 }
-const VALUE_STYLE = { fontWeight: 600 }
-
 function StatusBadge({ tooltip, label, value, color, iconType }) {
+  const { euiTheme } = useEuiTheme()
+  const c = euiTheme.colors
+  const accent = { success: c.success, warning: c.warning, danger: c.danger }[color]
+  const tint = (pct) => `color-mix(in srgb, ${accent} ${pct}%, transparent)`
   return (
     <EuiToolTip content={tooltip}>
-      <EuiBadge color={color} iconType={iconType} tabIndex={0} style={{ marginRight: 6 }}>
-        <span style={LABEL_STYLE}>{label}</span>
-        <span style={{ ...VALUE_STYLE, marginLeft: 6 }}>{value}</span>
-      </EuiBadge>
+      <span
+        tabIndex={0}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          height: 24,
+          padding: '0 10px 0 8px',
+          marginRight: 8,
+          borderRadius: 12,
+          border: `1px solid ${accent ? tint(40) : c.lightShade}`,
+          background: accent ? tint(12) : c.lightestShade,
+          fontSize: 12,
+          lineHeight: 1,
+          whiteSpace: 'nowrap',
+          cursor: 'default'
+        }}
+      >
+        <EuiIcon type={iconType} size="s" color={accent || c.subduedText} aria-hidden="true" />
+        <span style={{ color: c.subduedText }}>{label}</span>
+        <span
+          style={{
+            color: accent || c.text,
+            fontWeight: 700,
+            fontVariantNumeric: 'tabular-nums'
+          }}
+        >
+          {value}
+        </span>
+      </span>
     </EuiToolTip>
+  )
+}
+
+export function StatusDivider() {
+  const { euiTheme } = useEuiTheme()
+  return (
+    <span
+      aria-hidden="true"
+      style={{ width: 1, height: 18, margin: '0 12px 0 4px', background: euiTheme.colors.lightShade }}
+    />
   )
 }
 

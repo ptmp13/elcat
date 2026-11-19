@@ -27,6 +27,7 @@ import {
   RECOVERY_PATH,
   ClusterStatusBadges,
   RoutingStatusBadge,
+  StatusDivider,
   SETTINGS_STATUS_PATH,
   parseHealth,
   parseRecovery,
@@ -219,6 +220,7 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
               <ClusterStatusBadges key="cluster-status" health={health} recovery={recovery} />,
               ...(routing
                 ? [
+                    <StatusDivider key="divider" />,
                     <RoutingStatusBadge key="allocation" label="Allocation" setting={routing.allocation} />,
                     <RoutingStatusBadge key="rebalance" label="Rebalance" setting={routing.rebalance} />
                   ]

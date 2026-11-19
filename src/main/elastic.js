@@ -89,4 +89,7 @@ const esGet = (clusterName, requestPath) => esRequest('GET', clusterName, reques
 // Performs a PUT request with a JSON body against the given cluster.
 const esPut = (clusterName, requestPath, body) => esRequest('PUT', clusterName, requestPath, body)
 
-module.exports = { esGet, esPut }
+// Performs a POST request with a JSON body against the given cluster.
+const esPost = (clusterName, requestPath, body) => esRequest('POST', clusterName, requestPath, body)
+
+module.exports = { esGet, esPut, esPost }
