@@ -94,6 +94,9 @@ export function parseHealth(response) {
   return {
     status: h.status || 'unknown',
     nodes: h.number_of_nodes,
+    primaries: h.active_primary_shards,
+    replicas: h.active_shards == null || h.active_primary_shards == null ? undefined : h.active_shards - h.active_primary_shards,
+    total: h.active_shards,
     unassigned: h.unassigned_shards,
     relocating: h.relocating_shards,
     initializing: h.initializing_shards
@@ -126,6 +129,27 @@ export function ClusterStatusBadges({ health, recovery }) {
         iconType="heart"
       />
       <StatusBadge tooltip="Number of nodes" label="Nodes" value={num(health.nodes)} color="hollow" iconType="cluster" />
+      <StatusBadge
+        tooltip="Active primary shards"
+        label="Primaries"
+        value={num(health.primaries)}
+        color="hollow"
+        iconType="shard"
+      />
+      <StatusBadge
+        tooltip="Active replica shards"
+        label="Replicas"
+        value={num(health.replicas)}
+        color="hollow"
+        iconType="shard"
+      />
+      <StatusBadge
+        tooltip="Total active shards (primaries + replicas)"
+        label="Total"
+        value={num(health.total)}
+        color="hollow"
+        iconType="shard"
+      />
       <StatusBadge
         tooltip="Unassigned shards"
         label="Unassigned"

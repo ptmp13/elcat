@@ -71,6 +71,15 @@ function countByNode(rows, nodes) {
   return Object.values(stats)
 }
 
+// Primary shards that have no replica copy at all (neither assigned nor unassigned).
+function primariesWithoutReplica(rows) {
+  const replicated = new Set()
+  rows.forEach((r) => {
+    if (r.prirep === 'r') replicated.add(`${r.index}/${r.shard}`)
+  })
+  return rows.filter((r) => r.prirep === 'p' && !replicated.has(`${r.index}/${r.shard}`))
+}
+
 const STATE_COLORS = {
   STARTED: 'success',
   INITIALIZING: 'warning',
@@ -132,6 +141,7 @@ export default function Shards({ cluster }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
+  const [onlyNoReplica, setOnlyNoReplica] = useState(false)
   const nodeCols = useColumnsPicker('elcat.shards.nodeColumns', nodeColumns, ['node'])
   const shardCols = useColumnsPicker('elcat.shards.columns', shardColumns, ['index'])
 
@@ -164,6 +174,7 @@ export default function Shards({ cluster }) {
   }, [autoRefresh, load])
 
   const nodeStats = useMemo(() => countByNode(rows, nodes), [rows, nodes])
+  const noReplicaRows = useMemo(() => primariesWithoutReplica(rows), [rows])
 
   const shardSearch = {
     box: { incremental: true, placeholder: 'Search shards…' },
@@ -238,20 +249,38 @@ export default function Shards({ cluster }) {
           message={loading ? 'Loading…' : 'No nodes found'}
         />
         <EuiSpacer size="xl" />
-        <EuiTitle size="s">
-          <h3>Routing table</h3>
-        </EuiTitle>
+        <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false} wrap>
+          <EuiFlexItem grow={false}>
+            <EuiTitle size="s">
+              <h3>Routing table</h3>
+            </EuiTitle>
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <EuiButton
+              size="s"
+              iconType="search"
+              fill={onlyNoReplica}
+              color={onlyNoReplica ? 'warning' : 'primary'}
+              onClick={() => setOnlyNoReplica((v) => !v)}
+              data-test-subj="primariesWithoutReplicaButton"
+            >
+              {onlyNoReplica
+                ? `Showing primaries without replica (${noReplicaRows.length}) · show all`
+                : `Find primaries without replica (${noReplicaRows.length})`}
+            </EuiButton>
+          </EuiFlexItem>
+        </EuiFlexGroup>
         <EuiSpacer size="s" />
         <EuiInMemoryTable
           tableCaption="Cluster routing table"
-          items={shardCols.applyExclude(rows)}
+          items={shardCols.applyExclude(onlyNoReplica ? noReplicaRows : rows)}
           itemId="key"
           columns={shardCols.visibleColumns}
           search={shardSearch}
           sorting={{ sort: { field: 'index', direction: 'asc' } }}
           pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}
           loading={loading && rows.length === 0}
-          message={loading ? 'Loading shards…' : 'No shards found'}
+          message={loading ? 'Loading shards…' : onlyNoReplica ? 'All primary shards have replicas' : 'No shards found'}
         />
       </EuiPageTemplate.Section>
     </>

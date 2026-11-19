@@ -14,6 +14,7 @@ import {
   EuiFlyoutBody,
   EuiFlyoutHeader,
   EuiHealth,
+  EuiIcon,
   EuiInMemoryTable,
   EuiLink,
   EuiPageTemplate,
@@ -126,14 +127,38 @@ function humanize(key) {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
+// <x>_time_in_millis -> name of the sibling counter it is averaged by:
+// fetch_time_in_millis -> fetch_total, time_in_millis -> total, total_time_in_millis -> total,
+// external_total_time_in_millis -> external_total
+function countKeyFor(key) {
+  const m = /^(.*?)_?time(?:_excluding_waiting_on_lock)?_in_millis$/.exec(key)
+  if (!m) return null
+  const prefix = m[1]
+  if (prefix === '') return 'total'
+  return prefix.endsWith('total') ? prefix : `${prefix}_total`
+}
+
+// "fetch_time_in_millis" -> "avg_fetch_time_in_millis"
+const avgKeyFor = (key) => `avg_${key}`
+
+const average = (time, count) => (count > 0 ? time / count : 0)
+
 // { a: 1, b: { c: 2 } } -> [{ key: 'a', path: ['a'], value: 1 }, { key: 'c', path: ['b', 'c'], value: 2 }]
+// For every <x>_time_in_millis with a matching <x>_total an extra avg_<x>_time_in_millis leaf is added.
 function flattenSection(obj, path = []) {
   const items = []
-  Object.entries(obj || {}).forEach(([key, value]) => {
+  const source = obj || {}
+  Object.entries(source).forEach(([key, value]) => {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       items.push(...flattenSection(value, [...path, key]))
     } else {
       items.push({ key, path: [...path, key], value })
+      const countKey = typeof value === 'number' ? countKeyFor(key) : null
+      const count = countKey && source[countKey]
+      const avgKey = avgKeyFor(key)
+      if (typeof count === 'number' && !(avgKey in source)) {
+        items.push({ key: avgKey, path: [...path, avgKey], value: average(value, count) })
+      }
     }
   })
   return items
@@ -169,6 +194,16 @@ function flattenStats(response, scope) {
       fetchTotal: st.search && st.search.fetch_total,
       searchLoad: st.search && st.search.recent_search_load,
       getTotal: st.get && st.get.total,
+      avgIndex: st.indexing && average(st.indexing.index_time_in_millis, st.indexing.index_total),
+      avgDelete: st.indexing && average(st.indexing.delete_time_in_millis, st.indexing.delete_total),
+      avgQuery: st.search && average(st.search.query_time_in_millis, st.search.query_total),
+      avgFetch: st.search && average(st.search.fetch_time_in_millis, st.search.fetch_total),
+      avgScroll: st.search && average(st.search.scroll_time_in_millis, st.search.scroll_total),
+      avgSuggest: st.search && average(st.search.suggest_time_in_millis, st.search.suggest_total),
+      avgGet: st.get && average(st.get.time_in_millis, st.get.total),
+      avgMerge: st.merges && average(st.merges.total_time_in_millis, st.merges.total),
+      avgRefresh: st.refresh && average(st.refresh.total_time_in_millis, st.refresh.total),
+      avgFlush: st.flush && average(st.flush.total_time_in_millis, st.flush.total),
       segments: st.segments && st.segments.count,
       merges: st.merges && st.merges.total,
       refreshes: st.refresh && st.refresh.total,
@@ -345,9 +380,10 @@ function sectionList(rows, scope) {
 }
 
 // Horizontal bars of the top indices by one metric
-function TopBars({ items, metric }) {
+function TopBars({ items, metric, format, color, onOpen, labelWidth = 280, valueWidth = 110, ranked = false }) {
   const { euiTheme } = useEuiTheme()
   const max = Math.max(1, ...items.map((i) => i.value))
+  const show = format || ((v) => formatValue(metric.key, v))
   if (items.length === 0) {
     return (
       <EuiText size="s" color="subdued">
@@ -357,32 +393,292 @@ function TopBars({ items, metric }) {
   }
   return (
     <>
-      {items.map((i) => (
+      {items.map((i, pos) => (
         <div key={i.index} style={{ padding: '3px 0' }}>
           <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-            <EuiFlexItem grow={false} style={{ width: 280 }}>
-              <EuiText size="xs" className="eui-textTruncate" title={i.index}>
-                {i.index}
-              </EuiText>
+            {ranked && (
+              <EuiFlexItem grow={false} style={{ width: 18, textAlign: 'right' }}>
+                <EuiText size="xs" color="subdued">
+                  {pos + 1}
+                </EuiText>
+              </EuiFlexItem>
+            )}
+            <EuiFlexItem grow={false} style={{ width: labelWidth, minWidth: 0 }}>
+              {onOpen ? (
+                <EuiLink
+                  className="eui-textTruncate"
+                  style={{ fontSize: 12, display: 'block' }}
+                  title={i.index}
+                  onClick={() => onOpen(i.index)}
+                >
+                  {i.index}
+                </EuiLink>
+              ) : (
+                <EuiText size="xs" className="eui-textTruncate" title={i.index}>
+                  {i.index}
+                </EuiText>
+              )}
             </EuiFlexItem>
             <EuiFlexItem>
-              <div style={{ background: euiTheme.colors.lightShade, borderRadius: 3, height: 12 }}>
+              <div style={{ background: euiTheme.colors.lightestShade, borderRadius: 4, height: 12 }}>
                 <div
                   style={{
-                    width: `${(i.value / max) * 100}%`,
+                    width: `${Math.max(2, (i.value / max) * 100)}%`,
                     height: '100%',
-                    background: euiTheme.colors.primary,
-                    borderRadius: 3
+                    background: color || euiTheme.colors.primary,
+                    opacity: pos === 0 ? 1 : 0.85,
+                    borderRadius: 4
                   }}
                 />
               </div>
             </EuiFlexItem>
-            <EuiFlexItem grow={false} style={{ width: 110, textAlign: 'right' }}>
-              <EuiText size="xs">{formatValue(metric.key, i.value)}</EuiText>
+            <EuiFlexItem grow={false} style={{ width: valueWidth, textAlign: 'right' }}>
+              <EuiText size="xs">
+                <strong>{show(i.value)}</strong>
+              </EuiText>
             </EuiFlexItem>
           </EuiFlexGroup>
         </div>
       ))}
+    </>
+  )
+}
+
+const topOf = (items, getValue, n) =>
+  items
+    .map((it) => ({ index: it.index, value: getValue(it) }))
+    .filter((i) => typeof i.value === 'number' && i.value > 0 && !isNegligible(i.value))
+    .sort((a, b) => b.value - a.value)
+    .slice(0, n)
+
+// A grid of bar charts, one per average metric: top N indices by that metric
+// charts: [{ id, title, key, items: [{ index, value }] }]
+function AvgCharts({ title, charts, topN, onTopN }) {
+  if (charts.length === 0) return null
+  return (
+    <>
+      <EuiPanel hasShadow={false} hasBorder>
+        <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+          <EuiFlexItem grow={false}>
+            <EuiTitle size="xxs">
+              <h4>{title} · top</h4>
+            </EuiTitle>
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <EuiSelect
+              compressed
+              aria-label="Number of indices"
+              options={TOP_N_OPTIONS}
+              value={topN}
+              onChange={(e) => onTopN(Number(e.target.value))}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <EuiTitle size="xxs">
+              <h4>indices</h4>
+            </EuiTitle>
+          </EuiFlexItem>
+        </EuiFlexGroup>
+        <EuiSpacer size="s" />
+        <EuiFlexGrid columns={2} gutterSize="m">
+          {charts.map((c) => (
+            <EuiFlexItem key={c.id}>
+              <EuiPanel hasShadow={false} hasBorder paddingSize="s">
+                <EuiTitle size="xxs">
+                  <h5>{c.title}</h5>
+                </EuiTitle>
+                <EuiSpacer size="xs" />
+                <TopBars items={c.items} metric={{ key: c.key }} labelWidth={160} valueWidth={80} />
+              </EuiPanel>
+            </EuiFlexItem>
+          ))}
+        </EuiFlexGrid>
+      </EuiPanel>
+      <EuiSpacer />
+    </>
+  )
+}
+
+// Overview dashboard: groups of top-N charts, one chart per metric
+// [field, title, formatter, additive: show the sum over all indices]
+const OVERVIEW_GROUPS = [
+  {
+    id: 'data',
+    title: 'Data',
+    icon: 'storage',
+    color: 'primary',
+    metrics: [
+      ['docs', 'Documents', formatNumber, true],
+      ['size', 'Store size', formatBytes, true],
+      ['deleted', 'Deleted documents', formatNumber, true],
+      ['shards', 'Shards', formatNumber, true],
+      ['segments', 'Segments', formatNumber, true],
+      ['translogSize', 'Translog size', formatBytes, true]
+    ]
+  },
+  {
+    id: 'activity',
+    title: 'Activity',
+    icon: 'bolt',
+    color: 'success',
+    metrics: [
+      ['indexTotal', 'Documents indexed', formatNumber, true],
+      ['indexFailed', 'Index failures', formatNumber, true],
+      ['queryTotal', 'Queries', formatNumber, true],
+      ['fetchTotal', 'Fetches', formatNumber, true],
+      ['getTotal', 'Gets', formatNumber, true],
+      ['merges', 'Merges', formatNumber, true],
+      ['refreshes', 'Refreshes', formatNumber, true],
+      ['flushes', 'Flushes', formatNumber, true],
+      ['writeLoad', 'Write load', formatFloat, false],
+      ['searchLoad', 'Search load', formatFloat, false]
+    ]
+  },
+  {
+    id: 'avg',
+    title: 'Average times',
+    icon: 'clock',
+    color: 'accent',
+    metrics: [
+      ['avgIndex', 'Index', formatMillis, false],
+      ['avgDelete', 'Delete', formatMillis, false],
+      ['avgQuery', 'Query', formatMillis, false],
+      ['avgFetch', 'Fetch', formatMillis, false],
+      ['avgScroll', 'Scroll', formatMillis, false],
+      ['avgSuggest', 'Suggest', formatMillis, false],
+      ['avgGet', 'Get', formatMillis, false],
+      ['avgMerge', 'Merge', formatMillis, false],
+      ['avgRefresh', 'Refresh', formatMillis, false],
+      ['avgFlush', 'Flush', formatMillis, false]
+    ]
+  },
+  {
+    id: 'memory',
+    title: 'Memory & caches',
+    icon: 'memory',
+    color: 'warning',
+    metrics: [
+      ['fielddata', 'Fielddata', formatBytes, true],
+      ['queryCache', 'Query cache', formatBytes, true],
+      ['requestCache', 'Request cache', formatBytes, true]
+    ]
+  }
+]
+
+function MetricCard({ title, items, total, format, color, onOpen }) {
+  return (
+    <EuiPanel hasShadow={false} hasBorder paddingSize="m" style={{ height: '100%' }}>
+      <EuiFlexGroup gutterSize="s" alignItems="baseline" justifyContent="spaceBetween" responsive={false}>
+        <EuiFlexItem grow={false}>
+          <EuiTitle size="xxs">
+            <h5>{title}</h5>
+          </EuiTitle>
+        </EuiFlexItem>
+        {total != null && (
+          <EuiFlexItem grow={false}>
+            <EuiBadge color="hollow">Σ {format(total)}</EuiBadge>
+          </EuiFlexItem>
+        )}
+      </EuiFlexGroup>
+      <EuiSpacer size="s" />
+      <TopBars items={items} format={format} color={color} onOpen={onOpen} labelWidth={150} valueWidth={80} ranked />
+    </EuiPanel>
+  )
+}
+
+// Overview tab: no tables, only charts grouped by topic
+function OverviewDashboard({ rows, onOpen }) {
+  const { euiTheme } = useEuiTheme()
+  const [topN, setTopN] = useState(loadTopN)
+  const [hideEmpty, setHideEmpty] = useState(true)
+  const changeTopN = (n) => {
+    localStorage.setItem(TOP_N_KEY, String(n))
+    setTopN(n)
+  }
+
+  const groups = OVERVIEW_GROUPS.map((g) => ({
+    ...g,
+    cards: g.metrics
+      .map(([field, title, format, additive]) => ({
+        field,
+        title,
+        format,
+        total: additive ? sumOf(rows, field) : null,
+        items: topOf(rows, (r) => r[field], topN)
+      }))
+      .filter((c) => !hideEmpty || c.items.length > 0)
+  }))
+
+  return (
+    <>
+      <EuiFlexGroup gutterSize="m" alignItems="center" wrap responsive={false}>
+        <EuiFlexItem grow={false}>
+          <EuiText size="s">Top</EuiText>
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiSelect
+            compressed
+            aria-label="Number of indices"
+            options={TOP_N_OPTIONS}
+            value={topN}
+            onChange={(e) => changeTopN(Number(e.target.value))}
+          />
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiText size="s" color="subdued">
+            indices per metric · click an index to see all its statistics
+          </EuiText>
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiSwitch label="Hide empty charts" checked={hideEmpty} onChange={(e) => setHideEmpty(e.target.checked)} />
+        </EuiFlexItem>
+      </EuiFlexGroup>
+      <EuiSpacer />
+      {rows.length === 0 && (
+        <EuiText size="s" color="subdued">
+          <p>No indices found.</p>
+        </EuiText>
+      )}
+      {rows.length > 0 &&
+        groups.map((g) => {
+          const color = euiTheme.colors[g.color]
+          return (
+            <React.Fragment key={g.id}>
+              <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+                <EuiFlexItem grow={false}>
+                  <EuiIcon type={g.icon} size="l" color={color} />
+                </EuiFlexItem>
+                <EuiFlexItem grow={false}>
+                  <EuiTitle size="s">
+                    <h3>{g.title}</h3>
+                  </EuiTitle>
+                </EuiFlexItem>
+              </EuiFlexGroup>
+              <div style={{ height: 3, width: 48, background: color, borderRadius: 2, margin: '6px 0 12px' }} />
+              {g.cards.length === 0 ? (
+                <EuiText size="s" color="subdued">
+                  <p>All values are zero.</p>
+                </EuiText>
+              ) : (
+                <EuiFlexGrid columns={3} gutterSize="m">
+                  {g.cards.map((c) => (
+                    <EuiFlexItem key={c.field}>
+                      <MetricCard
+                        title={c.title}
+                        items={c.items}
+                        total={c.total}
+                        format={c.format}
+                        color={color}
+                        onOpen={onOpen}
+                      />
+                    </EuiFlexItem>
+                  ))}
+                </EuiFlexGrid>
+              )}
+              <EuiSpacer size="xl" />
+            </React.Fragment>
+          )
+        })}
     </>
   )
 }
@@ -424,13 +720,17 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
   const allZero = !numeric.some(nonZero)
   const shownLeaves = hideZero ? leaves.filter(nonZero) : leaves
 
-  const top = metric
-    ? items
-        .map((it) => ({ index: it.index, value: it[metric.id] }))
-        .filter((i) => typeof i.value === 'number' && i.value > 0 && !isNegligible(i.value))
-        .sort((a, b) => b.value - a.value)
-        .slice(0, topN)
-    : []
+  const top = metric ? topOf(items, (it) => it[metric.id], topN) : []
+
+  // every average metric of the section (avg_*_time_in_millis, avg_size_in_bytes, ...) gets its own chart
+  const avgCharts = leaves
+    .filter((l) => l.key.startsWith('avg_') && numeric.includes(l) && (!hideZero || nonZero(l)))
+    .map((l) => ({
+      id: l.id,
+      title: l.path.map(humanize).join(' › '),
+      key: l.key,
+      items: topOf(items, (it) => it[l.id], topN)
+    }))
 
   const columns = useMemo(
     () => [
@@ -513,6 +813,7 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
           <EuiSpacer />
         </>
       )}
+      <AvgCharts title={`${title} averages`} charts={avgCharts} topN={topN} onTopN={changeTopN} />
       <EuiInMemoryTable
         tableCaption={`${title} statistics per index`}
         items={cols.applyExclude(items)}
@@ -526,89 +827,6 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
       />
     </>
   )
-}
-
-const num = (field, name, extra = {}) => ({
-  field,
-  name,
-  sortable: true,
-  dataType: 'number',
-  render: formatNumber,
-  ...extra
-})
-const bytes = (field, name) => num(field, name, { render: formatBytes })
-
-function buildColumns(onOpen) {
-  return [
-    {
-      field: 'health',
-      name: 'Health',
-      sortable: true,
-      width: '100px',
-      render: (v) => (v ? <EuiHealth color={HEALTH_COLORS[v] || 'subdued'}>{v}</EuiHealth> : '-')
-    },
-    {
-      field: 'index',
-      name: 'Index',
-      sortable: true,
-      render: (v, row) => <EuiLink onClick={() => onOpen(row.index)}>{v}</EuiLink>
-    },
-    {
-      field: 'status',
-      name: 'Status',
-      sortable: true,
-      width: '90px',
-      render: (v) => <EuiBadge color={v === 'open' ? 'hollow' : 'default'}>{v}</EuiBadge>
-    },
-    num('docs', 'Docs'),
-    num('deleted', 'Deleted docs'),
-    bytes('size', 'Size'),
-    num('shards', 'Shards'),
-    num('indexTotal', 'Indexed'),
-    num('indexFailed', 'Index failed'),
-    num('writeLoad', 'Write load', { render: formatFloat }),
-    num('queryTotal', 'Queries'),
-    num('fetchTotal', 'Fetches'),
-    num('searchLoad', 'Search load', { render: formatFloat }),
-    num('getTotal', 'Gets'),
-    num('segments', 'Segments'),
-    num('merges', 'Merges'),
-    num('refreshes', 'Refreshes'),
-    num('flushes', 'Flushes'),
-    bytes('translogSize', 'Translog'),
-    bytes('fielddata', 'Fielddata'),
-    bytes('queryCache', 'Query cache'),
-    bytes('requestCache', 'Request cache'),
-    { field: 'uuid', name: 'UUID', sortable: true }
-  ]
-}
-
-// columns shown by default; the rest can be enabled with the Columns button
-const DEFAULT_HIDDEN_KEY = 'elcat.indices.columns'
-const DEFAULT_HIDDEN = [
-  'deleted',
-  'indexFailed',
-  'writeLoad',
-  'fetchTotal',
-  'searchLoad',
-  'getTotal',
-  'merges',
-  'refreshes',
-  'flushes',
-  'fielddata',
-  'queryCache',
-  'requestCache',
-  'uuid'
-]
-
-function seedDefaultColumns() {
-  try {
-    if (localStorage.getItem(DEFAULT_HIDDEN_KEY) == null) {
-      localStorage.setItem(DEFAULT_HIDDEN_KEY, JSON.stringify(DEFAULT_HIDDEN))
-    }
-  } catch (e) {
-    // localStorage unavailable: all columns are shown
-  }
 }
 
 const PAGE_SCOPE_OPTIONS = [
@@ -629,9 +847,6 @@ export default function Indices({ cluster }) {
   const [error, setError] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
   const [selected, setSelected] = useState(null)
-  const columns = useMemo(() => buildColumns(setSelected), [])
-  seedDefaultColumns()
-  const cols = useColumnsPicker(DEFAULT_HIDDEN_KEY, columns, ['index'])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -658,27 +873,6 @@ export default function Indices({ cluster }) {
 
   const selectedRow = selected && rows.find((r) => r.index === selected)
   const activeSection = sections.find(([key]) => key === tab)
-
-  const search = {
-    box: { incremental: true, placeholder: 'Search indices…' },
-    toolsRight: cols.tools,
-    filters: [
-      {
-        type: 'field_value_selection',
-        field: 'health',
-        name: 'Health',
-        multiSelect: 'or',
-        options: [...new Set(rows.map((r) => r.health))].filter(Boolean).sort().map((h) => ({ value: h, name: h }))
-      },
-      {
-        type: 'field_value_selection',
-        field: 'status',
-        name: 'Status',
-        multiSelect: false,
-        options: [...new Set(rows.map((r) => r.status))].filter(Boolean).sort().map((s) => ({ value: s, name: s }))
-      }
-    ]
-  }
 
   return (
     <>
@@ -750,17 +944,7 @@ export default function Indices({ cluster }) {
             loading={loading}
           />
         ) : (
-          <EuiInMemoryTable
-            tableCaption="Indices statistics"
-            items={cols.applyExclude(rows)}
-            itemId="index"
-            columns={cols.visibleColumns}
-            search={search}
-            sorting={{ sort: { field: 'index', direction: 'asc' } }}
-            pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}
-            loading={loading && rows.length === 0}
-            message={loading ? 'Loading indices…' : 'No indices found'}
-          />
+          <OverviewDashboard rows={rows} onOpen={setSelected} />
         )}
       </EuiPageTemplate.Section>
       {selectedRow && (
