@@ -9,6 +9,25 @@ npm install
 npm start        # builds the renderer bundle (dist/) and launches Electron
 ```
 
+## Build
+
+Build a standalone macOS app (`elcat.app`) with [`@electron/packager`](https://github.com/electron/packager):
+
+```
+npm install          # first time only
+npm run package      # builds dist/ with esbuild, then packages the app
+```
+
+The result is `out/elcat-darwin-arm64/elcat.app`. Drag it into `/Applications`.
+
+- Intel Mac build: `ELCAT_ARCH=x64 npm run package` (output in `out/elcat-darwin-x64/`).
+- `config.yml` is not bundled, so credentials stay out of the app. Put your config at
+  `~/Library/Application Support/elcat/config.yml`, or set `ELCAT_CONFIG` to its path.
+- The app is unsigned. If macOS blocks it, right-click it and choose Open, or run
+  `xattr -cr /Applications/elcat.app`.
+- The app icon is `assets/icon.icns` (generated from `assets/icon.png` with `sips` and `iconutil`).
+  Replace it and rebuild to change the icon.
+
 ## Configuration
 
 Clusters are read from `config.yml` (current directory, app directory or the Electron `userData`

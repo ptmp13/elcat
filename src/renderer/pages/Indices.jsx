@@ -38,10 +38,10 @@ const REFRESH_INTERVAL_MS = 5000
 const statsPath = (scope) =>
   `_stats?level=indices&filter_path=indices.*.${scope},indices.*.health,indices.*.status,indices.*.uuid`
 
-const HEALTH_COLORS = { green: 'success', yellow: 'warning', red: 'danger' }
+export const HEALTH_COLORS = { green: 'success', yellow: 'warning', red: 'danger' }
 
 // section key in `primaries` / `total` -> title; sections not listed here are appended after these
-const SECTIONS = [
+export const SECTIONS = [
   ['docs', 'Documents'],
   ['store', 'Store'],
   ['shard_stats', 'Shards'],
@@ -64,7 +64,7 @@ const SECTIONS = [
   ['sparse_vector', 'Sparse vector']
 ]
 
-function formatBytes(bytes) {
+export function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) return '-'
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
   let value = Math.abs(bytes)
@@ -91,7 +91,7 @@ function formatMillis(ms) {
   return `${m}m ${total % 60}s`
 }
 
-const formatNumber = (n) => (n == null || Number.isNaN(n) ? '-' : Number(n).toLocaleString())
+export const formatNumber = (n) => (n == null || Number.isNaN(n) ? '-' : Number(n).toLocaleString())
 
 const FLOAT_DIGITS = 3
 
@@ -119,7 +119,7 @@ function formatValue(key, value) {
 }
 
 // "total_time_in_millis" -> "Total time", "off_heap" -> "Off heap"
-function humanize(key) {
+export function humanize(key) {
   const text = key
     .replace(/_in_bytes$|_in_millis$|_bytes$/, '')
     .replace(/_/g, ' ')
@@ -164,7 +164,7 @@ function flattenSection(obj, path = []) {
   return items
 }
 
-const sectionItems = (section, hideZero) =>
+export const sectionItems = (section, hideZero) =>
   flattenSection(section)
     .filter((i) => !(hideZero && (i.value === 0 || i.value === false)))
     .map((i) => ({
@@ -255,7 +255,7 @@ function Summary({ rows, loading, scope }) {
   )
 }
 
-function SectionPanel({ title, items }) {
+export function SectionPanel({ title, items }) {
   return (
     <EuiPanel hasShadow={false} hasBorder>
       <EuiTitle size="xxs">

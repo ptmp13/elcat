@@ -6,7 +6,8 @@
   "scripts": {
     "build": "node build.js",
     "start": "npm run build && electron .",
-    "electron": "electron ."
+    "electron": "electron .",
+    "package": "npm run build && node package.js"
   },
   "private": true,
   "dependencies": {
@@ -24,6 +25,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.0",
     "esbuild": "^0.28.2"
   }
 }

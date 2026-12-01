@@ -3,11 +3,16 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const { loadConfig } = require('./config')
 const { esGet, esPut, esPost } = require('./elastic')
 
+const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png')
+
+app.setName('elcat')
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
     title: 'elcat',
+    icon: ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -29,6 +34,7 @@ function handle(channel, fn) {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'darwin' && app.dock) app.dock.setIcon(ICON_PATH)
   handle('config:get', () => {
     const { file, clusters } = loadConfig()
     // never expose credentials to the renderer

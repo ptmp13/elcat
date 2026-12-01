@@ -22,6 +22,7 @@ import Http from './pages/Http'
 import Recovery from './pages/Recovery'
 import Cluster from './pages/Cluster'
 import Indices from './pages/Indices'
+import Datastreams from './pages/Datastreams'
 import {
   HEALTH_PATH,
   RECOVERY_PATH,
@@ -39,6 +40,7 @@ const PAGES = [
   { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
   { id: 'nodes', name: 'Nodes', icon: 'database', component: Nodes },
   { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: Indices },
+  { id: 'datastreams', name: 'Datastream', icon: 'logstashInput', component: Datastreams },
   { id: 'shards', name: 'Shards', icon: 'grid', component: Shards },
   { id: 'transport', name: 'Transport', icon: 'merge', component: Transport },
   { id: 'http', name: 'HTTP', icon: 'globe', component: Http },
