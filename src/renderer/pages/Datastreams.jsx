@@ -353,6 +353,7 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
   const [expandedIdx, setExpandedIdx] = useState({})
   const [pageIndex, setPageIndex] = useState(0)
   const [pageSize, setPageSize] = useState(10)
+  const range = useTimeRange(cluster.name, row.name)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -491,6 +492,8 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
         <Headline title={formatBytes(stats.store && stats.store.size_in_bytes)} description="Size on disk" />
         <Headline title={formatNumber(stats.shard_stats && stats.shard_stats.total_count)} description="Shards" />
         <Headline title={formatNumber(backing.length)} description="Backing indices" />
+        <TimeHeadline title="Min @timestamp" state={range} value={range.min} />
+        <TimeHeadline title="Max @timestamp" state={range} value={range.max} />
       </EuiFlexGroup>
       <EuiSpacer size="m" />
       <EuiBasicTable
