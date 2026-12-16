@@ -269,20 +269,23 @@ const TIME_RANGE_BODY = {
   }
 }
 
-// Oldest / newest @timestamp of one backing index: GET <index>/_search with min / max aggregations
+// Oldest / newest @timestamp of an index or data stream: GET <name>/_search with min / max aggregations
+async function fetchTimeRange(cluster, name) {
+  const res = await window.elcat.post(cluster, `${encodeURIComponent(name)}/_search`, TIME_RANGE_BODY)
+  const aggs = (res && res.aggregations) || {}
+  const pick = (a) =>
+    (a && (a.value_as_string || (a.value != null ? new Date(a.value).toISOString() : null))) || null
+  return { min: pick(aggs.mindate), max: pick(aggs.maxdate) }
+}
+
 function useTimeRange(cluster, name) {
   const [state, setState] = useState({ loading: true, error: null, min: null, max: null })
   useEffect(() => {
     let cancelled = false
     setState({ loading: true, error: null, min: null, max: null })
-    window.elcat
-      .post(cluster, `${encodeURIComponent(name)}/_search`, TIME_RANGE_BODY)
-      .then((res) => {
-        if (cancelled) return
-        const aggs = (res && res.aggregations) || {}
-        const pick = (a) =>
-          (a && (a.value_as_string || (a.value != null ? new Date(a.value).toISOString() : null))) || null
-        setState({ loading: false, error: null, min: pick(aggs.mindate), max: pick(aggs.maxdate) })
+    fetchTimeRange(cluster, name)
+      .then((r) => {
+        if (!cancelled) setState({ loading: false, error: null, ...r })
       })
       .catch((e) => {
         if (!cancelled) setState({ loading: false, error: e.message, min: null, max: null })
@@ -292,6 +295,62 @@ function useTimeRange(cluster, name) {
     }
   }, [cluster, name])
   return state
+}
+
+const TIME_RANGE_CONCURRENCY = 6
+
+// sort field of a table column -> key in the loaded time range
+const TIME_SORT_FIELDS = { minTimestamp: 'min', maxTimestamp: 'max' }
+
+// @timestamp ranges of the given data streams, keyed by data stream name.
+// Values of a previous load stay visible while a refresh is in flight.
+function usePageTimeRanges(cluster, names, reloadKey) {
+  const [ranges, setRanges] = useState({})
+  const namesKey = names.join('\n')
+  useEffect(() => {
+    let cancelled = false
+    const list = namesKey ? namesKey.split('\n') : []
+    setRanges((prev) => {
+      const next = {}
+      list.forEach((n) => {
+        next[n] = { ...(prev[n] || { min: null, max: null }), loading: true, error: null }
+      })
+      return { ...prev, ...next }
+    })
+    // a few requests at a time, so that sorting by all data streams does not flood the cluster
+    let nextIdx = 0
+    const worker = async () => {
+      while (!cancelled && nextIdx < list.length) {
+        const n = list[nextIdx++]
+        try {
+          const r = await fetchTimeRange(cluster, n)
+          if (!cancelled) setRanges((prev) => ({ ...prev, [n]: { loading: false, error: null, ...r } }))
+        } catch (e) {
+          if (!cancelled) {
+            setRanges((prev) => ({ ...prev, [n]: { loading: false, error: e.message, min: null, max: null } }))
+          }
+        }
+      }
+    }
+    for (let i = 0; i < Math.min(TIME_RANGE_CONCURRENCY, list.length); i++) worker()
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, namesKey, reloadKey])
+  return ranges
+}
+
+function TimeCell({ state, value }) {
+  if (!state || (state.loading && !value)) return <EuiLoadingSpinner size="s" />
+  if (state.error) return <span title={state.error}>error</span>
+  // compact YYYY-MM-DD in the table; the full timestamp is available as a tooltip
+  const m = value && /^(\d{4})-(\d{2})-(\d{2})/.exec(value)
+  const text = m ? m[0] : value || '—'
+  return (
+    <span style={{ whiteSpace: 'nowrap' }} title={value || undefined}>
+      {text}
+    </span>
+  )
 }
 
 function TimeHeadline({ title, state, value }) {
@@ -567,11 +626,16 @@ export default function Datastreams({ cluster }) {
     return () => clearInterval(timer)
   }, [autoRefresh, load])
 
-  const visible = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const filtered = q
-      ? rows.filter((r) => r.name.toLowerCase().includes(q) || r.ilm.toLowerCase().includes(q))
-      : rows
+    return q ? rows.filter((r) => r.name.toLowerCase().includes(q) || r.ilm.toLowerCase().includes(q)) : rows
+  }, [rows, query])
+
+  // @timestamp columns are sorted by values loaded per data stream, so sorting by them loads every data stream
+  const timeSortKey = TIME_SORT_FIELDS[sort.field]
+
+  const sortedByField = useMemo(() => {
+    if (timeSortKey) return filtered
     const dir = sort.direction === 'asc' ? 1 : -1
     return [...filtered].sort((a, b) => {
       const x = a[sort.field]
@@ -579,7 +643,29 @@ export default function Datastreams({ cluster }) {
       if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir
       return String(x ?? '').localeCompare(String(y ?? '')) * dir
     })
-  }, [rows, query, sort])
+  }, [filtered, sort, timeSortKey])
+
+  const rangeNames = useMemo(
+    () =>
+      (timeSortKey ? sortedByField : sortedByField.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)).map(
+        (r) => r.name
+      ),
+    [timeSortKey, sortedByField, pageIndex, pageSize]
+  )
+  const timeRanges = usePageTimeRanges(cluster.name, rangeNames, rows)
+
+  const visible = useMemo(() => {
+    if (!timeSortKey) return sortedByField
+    const dir = sort.direction === 'asc' ? 1 : -1
+    const valueOf = (r) => (timeRanges[r.name] && timeRanges[r.name][timeSortKey]) || null
+    return [...sortedByField].sort((a, b) => {
+      const x = valueOf(a)
+      const y = valueOf(b)
+      // data streams without a value always go last
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1
+      return (x < y ? -1 : x > y ? 1 : 0) * dir
+    })
+  }, [sortedByField, timeSortKey, timeRanges, sort.direction])
 
   const pageItems = visible.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)
 
@@ -634,6 +720,18 @@ export default function Datastreams({ cluster }) {
       name: 'ILM',
       sortable: true,
       render: (v) => (v ? <EuiBadge color="hollow">{v}</EuiBadge> : '-')
+    },
+    {
+      field: 'minTimestamp',
+      name: 'Min @timestamp',
+      sortable: true,
+      render: (_, row) => <TimeCell state={timeRanges[row.name]} value={timeRanges[row.name] && timeRanges[row.name].min} />
+    },
+    {
+      field: 'maxTimestamp',
+      name: 'Max @timestamp',
+      sortable: true,
+      render: (_, row) => <TimeCell state={timeRanges[row.name]} value={timeRanges[row.name] && timeRanges[row.name].max} />
     }
   ]
 
