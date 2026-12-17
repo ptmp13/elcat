@@ -92,4 +92,7 @@ const esPut = (clusterName, requestPath, body) => esRequest('PUT', clusterName, 
 // Performs a POST request with a JSON body against the given cluster.
 const esPost = (clusterName, requestPath, body) => esRequest('POST', clusterName, requestPath, body)
 
-module.exports = { esGet, esPut, esPost }
+// Performs a DELETE request against the given cluster.
+const esDelete = (clusterName, requestPath) => esRequest('DELETE', clusterName, requestPath)
+
+module.exports = { esGet, esPut, esPost, esDelete }

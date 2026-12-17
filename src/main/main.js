@@ -1,7 +1,7 @@
 const path = require('path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { loadConfig } = require('./config')
-const { esGet, esPut, esPost } = require('./elastic')
+const { esGet, esPut, esPost, esDelete } = require('./elastic')
 
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png')
 
@@ -46,6 +46,7 @@ app.whenReady().then(() => {
   handle('es:get', (cluster, requestPath) => esGet(cluster, requestPath))
   handle('es:put', (cluster, requestPath, body) => esPut(cluster, requestPath, body))
   handle('es:post', (cluster, requestPath, body) => esPost(cluster, requestPath, body))
+  handle('es:delete', (cluster, requestPath) => esDelete(cluster, requestPath))
 
   createWindow()
   app.on('activate', () => {

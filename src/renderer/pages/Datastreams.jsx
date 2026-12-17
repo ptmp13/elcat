@@ -4,22 +4,34 @@ import {
   EuiBadge,
   EuiBasicTable,
   EuiButton,
+  EuiButtonEmpty,
   EuiButtonIcon,
   EuiCallOut,
   EuiCodeBlock,
+  EuiConfirmModal,
   EuiFieldSearch,
+  EuiFieldText,
   EuiFlexGrid,
   EuiFlexGroup,
   EuiFlexItem,
+  EuiFormRow,
   EuiHealth,
+  EuiHorizontalRule,
   EuiIcon,
   EuiLoadingSpinner,
+  EuiModal,
+  EuiModalBody,
+  EuiModalFooter,
+  EuiModalHeader,
+  EuiModalHeaderTitle,
   EuiPageTemplate,
   EuiPanel,
+  EuiSelect,
   EuiSpacer,
   EuiStat,
   EuiSwitch,
-  EuiText
+  EuiText,
+  EuiToolTip
 } from '@elastic/eui'
 import {
   HEALTH_COLORS,
@@ -46,6 +58,368 @@ const STATS_PATH =
   ].join(',')
 
 const statsPathOf = (name) => `${encodeURIComponent(name)}/_stats`
+
+const enc = encodeURIComponent
+
+const errorMessage = (e) => (e && e.message) || String(e)
+
+// ---------------------------------------------------------------------------
+// Slow log settings, see
+// https://www.elastic.co/docs/reference/elasticsearch/index-settings/slow-log
+// ---------------------------------------------------------------------------
+
+const SLOWLOG_LEVELS = ['warn', 'info', 'debug', 'trace']
+
+const thresholdFields = (prefix) =>
+  SLOWLOG_LEVELS.map((level) => ({ key: `${prefix}.${level}`, label: level, type: 'time' }))
+
+const SEARCH_GROUPS = [
+  {
+    title: 'Query phase',
+    description: 'Minimum duration of a shard query phase to be logged. Examples: 10s, 500ms, -1 (disabled).',
+    fields: thresholdFields('index.search.slowlog.threshold.query')
+  },
+  {
+    title: 'Fetch phase',
+    description: 'Minimum duration of a shard fetch phase to be logged. Examples: 1s, 200ms, -1 (disabled).',
+    fields: thresholdFields('index.search.slowlog.threshold.fetch')
+  },
+  {
+    title: 'Options',
+    fields: [
+      {
+        key: 'index.search.slowlog.include.user',
+        label: 'include.user',
+        type: 'bool',
+        help: 'Include user.* and auth.type of the user who triggered the request.'
+      }
+    ]
+  }
+]
+
+const INDEXING_GROUPS = [
+  {
+    title: 'Thresholds',
+    description: 'Minimum duration of indexing a document to be logged. Examples: 10s, 500ms, -1 (disabled).',
+    fields: thresholdFields('index.indexing.slowlog.threshold.index')
+  },
+  {
+    title: 'Options',
+    fields: [
+      {
+        key: 'index.indexing.slowlog.include.user',
+        label: 'include.user',
+        type: 'bool',
+        help: 'Include user.* and auth.type of the user who triggered the request.'
+      },
+      {
+        key: 'index.indexing.slowlog.source',
+        label: 'source',
+        type: 'source',
+        help: 'Number of _source characters to log (default 1000). false or 0 disables, true logs the whole source.'
+      },
+      {
+        key: 'index.indexing.slowlog.reformat',
+        label: 'reformat',
+        type: 'bool',
+        help: 'Reformat _source into a single-line log entry (default true). false keeps the original format.'
+      }
+    ]
+  }
+]
+
+const SLOWLOG_SECTIONS = [
+  { key: 'search', title: 'Search slow log', icon: 'magnify', color: '#6092C0', groups: SEARCH_GROUPS },
+  { key: 'indexing', title: 'Indexing slow log', icon: 'download', color: '#D36086', groups: INDEXING_GROUPS }
+]
+
+const SLOWLOG_FIELDS = SLOWLOG_SECTIONS.flatMap((s) => s.groups.flatMap((g) => g.fields))
+
+const TIME_VALUE_RE = /^(-1|0|\d+(\.\d+)?(nanos|micros|ms|s|m|h|d))$/
+const SOURCE_VALUE_RE = /^(true|false|\d+)$/
+
+function fieldError(field, value) {
+  const v = (value || '').trim()
+  if (!v) return null
+  if (field.type === 'time' && !TIME_VALUE_RE.test(v)) return 'Use -1, 0 or a number with unit: nanos, micros, ms, s, m, h, d'
+  if (field.type === 'source' && !SOURCE_VALUE_RE.test(v)) return 'Use true, false or a number of characters'
+  return null
+}
+
+function flattenSettings(obj, prefix = '', out = {}) {
+  Object.entries(obj || {}).forEach(([k, v]) => {
+    const key = prefix ? `${prefix}.${k}` : k
+    if (v && typeof v === 'object' && !Array.isArray(v)) flattenSettings(v, key, out)
+    else out[key] = String(v)
+  })
+  return out
+}
+
+const BOOL_OPTIONS = [
+  { value: '', text: '(not set / default)' },
+  { value: 'true', text: 'true' },
+  { value: 'false', text: 'false' }
+]
+
+const SLOWLOG_FILTER =
+  'filter_path=*.settings.index.search.slowlog,*.settings.index.indexing.slowlog&flat_settings=false'
+
+// Modal with all slow log settings of a data stream (applies to all its backing indices) or of one index
+function SlowLogModal({ cluster, target, isDataStream, onClose, onDone }) {
+  const [values, setValues] = useState(null)
+  const [loadError, setLoadError] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+    window.elcat
+      .get(cluster, `${enc(target)}/_settings?${SLOWLOG_FILTER}`)
+      .then((res) => {
+        if (cancelled) return
+        // for a data stream, the newest backing index (the write index) is the sample
+        const names = Object.keys(res || {}).sort()
+        const flat = names.length ? flattenSettings(res[names[names.length - 1]].settings) : {}
+        const initial = {}
+        SLOWLOG_FIELDS.forEach((f) => {
+          initial[f.key] = flat[f.key] !== undefined ? flat[f.key] : ''
+        })
+        setValues(initial)
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(errorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, target])
+
+  const hasErrors = values && SLOWLOG_FIELDS.some((f) => fieldError(f, values[f.key]))
+
+  const send = async (body, message) => {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await window.elcat.put(cluster, `${enc(target)}/_settings`, body)
+      onDone({ color: 'success', text: message })
+    } catch (e) {
+      setSaveError(errorMessage(e))
+      setSaving(false)
+    }
+  }
+
+  // an empty field resets the setting to its default (null)
+  const apply = () => {
+    const body = {}
+    SLOWLOG_FIELDS.forEach((f) => {
+      const v = (values[f.key] || '').trim()
+      body[f.key] = v === '' ? null : v
+    })
+    send(body, `Slow log settings of ${target} updated`)
+  }
+
+  const disable = () => {
+    const body = {}
+    SLOWLOG_FIELDS.forEach((f) => {
+      body[f.key] = null
+    })
+    send(body, `Slow log settings of ${target} reset to defaults (disabled)`)
+  }
+
+  const renderField = (f) => {
+    const error = fieldError(f, values[f.key])
+    const set = (v) => setValues((prev) => ({ ...prev, [f.key]: v }))
+    return (
+      <EuiFlexItem key={f.key} style={{ minWidth: 200 }}>
+        <EuiFormRow label={f.label} helpText={f.help} isInvalid={!!error} error={error} fullWidth>
+          {f.type === 'bool' ? (
+            <EuiSelect fullWidth options={BOOL_OPTIONS} value={values[f.key]} onChange={(e) => set(e.target.value)} />
+          ) : (
+            <EuiFieldText
+              fullWidth
+              isInvalid={!!error}
+              placeholder={f.type === 'time' ? 'e.g. 5s, 500ms, -1' : 'e.g. 1000'}
+              value={values[f.key]}
+              onChange={(e) => set(e.target.value)}
+            />
+          )}
+        </EuiFormRow>
+      </EuiFlexItem>
+    )
+  }
+
+  return (
+    <EuiModal onClose={onClose} style={{ width: 760, maxWidth: '95vw' }}>
+      <EuiModalHeader>
+        <EuiModalHeaderTitle>Slow log: {target}</EuiModalHeaderTitle>
+      </EuiModalHeader>
+      <EuiModalBody>
+        <EuiText size="s" color="subdued">
+          <p>
+            PUT {target}/_settings.{' '}
+            {isDataStream
+              ? 'Applies to all current backing indices of the data stream (new backing indices created by a rollover take their settings from the index template). Current values are read from the newest backing index.'
+              : 'Applies to this index.'}{' '}
+            Empty fields are reset to defaults; all thresholds default to -1 (slow log disabled).
+          </p>
+        </EuiText>
+        <EuiSpacer size="m" />
+        {loadError && (
+          <EuiCallOut title="Could not load current settings" color="danger" iconType="warning" size="s">
+            <p>{loadError}</p>
+          </EuiCallOut>
+        )}
+        {!values && !loadError && <EuiLoadingSpinner />}
+        {values &&
+          SLOWLOG_SECTIONS.map((s) => (
+            <EuiPanel key={s.key} hasShadow={false} hasBorder paddingSize="none" style={{ overflow: 'hidden', marginBottom: 16 }}>
+              <div style={{ height: 3, background: s.color }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', background: `${s.color}1f` }}>
+                <EuiIcon type={s.icon} size="m" style={{ fill: s.color }} color={s.color} aria-hidden="true" />
+                <EuiText size="s">
+                  <strong>{s.title}</strong>
+                </EuiText>
+              </div>
+              <div style={{ padding: '10px 14px 2px' }}>
+                {s.groups.map((g, i) => (
+                  <div key={g.title} style={{ marginBottom: 12 }}>
+                    {i > 0 && <EuiHorizontalRule margin="s" />}
+                    <EuiText size="s">
+                      <strong>{g.title}</strong>
+                    </EuiText>
+                    {g.description && (
+                      <EuiText size="xs" color="subdued">
+                        {g.description}
+                      </EuiText>
+                    )}
+                    <EuiFlexGroup gutterSize="s" wrap responsive={false}>
+                      {g.fields.map(renderField)}
+                    </EuiFlexGroup>
+                  </div>
+                ))}
+              </div>
+            </EuiPanel>
+          ))}
+        {saveError && (
+          <>
+            <EuiSpacer size="s" />
+            <EuiCallOut title="Request failed" color="danger" iconType="warning" size="s">
+              <p>{saveError}</p>
+            </EuiCallOut>
+          </>
+        )}
+      </EuiModalBody>
+      <EuiModalFooter>
+        <EuiButton color="danger" onClick={disable} isDisabled={!values || saving}>
+          Disable (reset all)
+        </EuiButton>
+        <EuiButton onClick={onClose} isDisabled={saving}>
+          Cancel
+        </EuiButton>
+        <EuiButton fill onClick={apply} isLoading={saving} isDisabled={!values || hasErrors}>
+          Apply
+        </EuiButton>
+      </EuiModalFooter>
+    </EuiModal>
+  )
+}
+
+// Approval dialog for destructive requests; stays open and shows the error if the request fails
+function ConfirmDelete({ title, children, confirmText, onConfirm, onClose }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const confirm = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await onConfirm()
+    } catch (e) {
+      setError(errorMessage(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <EuiConfirmModal
+      title={title}
+      onCancel={onClose}
+      onConfirm={confirm}
+      cancelButtonText="Cancel"
+      confirmButtonText={confirmText}
+      buttonColor="danger"
+      defaultFocusedButton="cancel"
+      isLoading={busy}
+    >
+      {children}
+      {error && (
+        <>
+          <EuiSpacer size="s" />
+          <EuiCallOut title="Request failed" color="danger" iconType="warning" size="s">
+            <p>{error}</p>
+          </EuiCallOut>
+        </>
+      )}
+    </EuiConfirmModal>
+  )
+}
+
+function ActionButton({ label, icon, color, onClick, disabled }) {
+  return (
+    <EuiToolTip content={label}>
+      <EuiButtonIcon aria-label={label} iconType={icon} color={color} isDisabled={disabled} onClick={onClick} />
+    </EuiToolTip>
+  )
+}
+
+// Renders the dialog requested through onAction({ type, name, ... })
+function ActionDialog({ cluster, dialog, onClose, onDone }) {
+  if (!dialog) return null
+  if (dialog.type === 'slowlog') {
+    return (
+      <SlowLogModal
+        cluster={cluster}
+        target={dialog.name}
+        isDataStream={dialog.isDataStream}
+        onClose={onClose}
+        onDone={onDone}
+      />
+    )
+  }
+  if (dialog.type === 'delete-ds') {
+    return (
+      <ConfirmDelete
+        title={`Delete data stream ${dialog.name}?`}
+        confirmText="Delete data stream"
+        onClose={onClose}
+        onConfirm={async () => {
+          await window.elcat.delete(cluster, `${DATA_STREAMS_PATH}/${enc(dialog.name)}`)
+          onDone({ color: 'success', text: `Data stream ${dialog.name} deleted` })
+        }}
+      >
+        <p>
+          DELETE {DATA_STREAMS_PATH}/{dialog.name}
+        </p>
+        <p>The data stream and all its backing indices with their documents will be permanently deleted.</p>
+      </ConfirmDelete>
+    )
+  }
+  if (dialog.type === 'delete-index') {
+    return (
+      <ConfirmDelete
+        title={`Delete index ${dialog.name}?`}
+        confirmText="Delete index"
+        onClose={onClose}
+        onConfirm={async () => {
+          await window.elcat.delete(cluster, enc(dialog.name))
+          onDone({ color: 'success', text: `Index ${dialog.name} deleted` })
+        }}
+      >
+        <p>DELETE {dialog.name}</p>
+        <p>The backing index and its documents will be permanently deleted.</p>
+      </ConfirmDelete>
+    )
+  }
+  return null
+}
 
 const num = (v) => (typeof v === 'number' ? v : 0)
 
@@ -372,37 +746,143 @@ function TimeHeadline({ title, state, value }) {
   )
 }
 
+// Titled block with an accent colour; used to keep data stream and backing index statistics visually apart
+function Block({ icon, color, title, subtitle, tinted, children }) {
+  return (
+    <EuiPanel
+      hasShadow={false}
+      hasBorder
+      paddingSize="none"
+      style={{
+        overflow: 'hidden',
+        width: '100%',
+        borderLeft: `5px solid ${color}`,
+        background: tinted ? `${color}0f` : undefined
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '10px 14px',
+          background: `${color}26`,
+          borderBottom: `1px solid ${color}55`
+        }}
+      >
+        <EuiIcon type={icon} size="m" style={{ fill: color }} color={color} aria-hidden="true" />
+        <EuiText size="s">
+          <strong>{title}</strong>
+        </EuiText>
+        {subtitle && (
+          <EuiText size="xs" color="subdued">
+            {subtitle}
+          </EuiText>
+        )}
+      </div>
+      <div style={{ padding: 14 }}>{children}</div>
+    </EuiPanel>
+  )
+}
+
+const DATASTREAM_BLOCK_COLOR = '#6092C0'
+const INDEX_BLOCK_COLOR = '#9170B8'
+
 // Statistics of one backing index (its part of GET <datastream>/_stats)
 const IndexDetails = React.memo(function IndexDetails({ cluster, name, idx, scope, hideZero }) {
   const stats = idx[scope] || {}
   const range = useTimeRange(cluster, name)
+  const [showAll, setShowAll] = useState(false)
+  const timeText = (v) => {
+    if (range.loading) return '…'
+    if (range.error) return 'error'
+    return v || '—'
+  }
+  const metrics = [
+    ['Documents', formatNumber(stats.docs && stats.docs.count)],
+    ['Deleted', formatNumber(stats.docs && stats.docs.deleted)],
+    ['Size', formatBytes(stats.store && stats.store.size_in_bytes)],
+    ['Shards', formatNumber(stats.shard_stats && stats.shard_stats.total_count)],
+    ['Min @timestamp', timeText(range.min)],
+    ['Max @timestamp', timeText(range.max)]
+  ]
   return (
-    <div style={{ width: '100%' }}>
-      <EuiFlexGroup gutterSize="s" wrap responsive={false}>
-        <Headline title={formatNumber(stats.docs && stats.docs.count)} description="Documents" />
-        <Headline title={formatNumber(stats.docs && stats.docs.deleted)} description="Deleted" />
-        <Headline title={formatBytes(stats.store && stats.store.size_in_bytes)} description="Size on disk" />
-        <Headline title={formatNumber(stats.shard_stats && stats.shard_stats.total_count)} description="Shards" />
-        <TimeHeadline title="Min @timestamp" state={range} value={range.min} />
-        <TimeHeadline title="Max @timestamp" state={range} value={range.max} />
-        {idx.uuid && (
-          <EuiFlexItem grow={false} style={{ justifyContent: 'center' }}>
+    <div
+      style={{
+        width: '100%',
+        margin: '4px 0',
+        padding: '12px 16px',
+        borderRadius: 8,
+        border: `1px solid ${INDEX_BLOCK_COLOR}33`,
+        borderLeft: `4px solid ${INDEX_BLOCK_COLOR}`,
+        background: `${INDEX_BLOCK_COLOR}0f`
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px 28px' }}>
+        {metrics.map(([label, value]) => {
+          const isZero = value === '0' || value === '0 B'
+          return (
+            <div key={label} style={{ minWidth: 70 }}>
+              <div
+                style={{
+                  fontSize: 11,
+                  fontWeight: 500,
+                  letterSpacing: 0.4,
+                  textTransform: 'uppercase',
+                  opacity: 0.65,
+                  marginBottom: 2,
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {label}
+              </div>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 600,
+                  fontVariantNumeric: 'tabular-nums',
+                  whiteSpace: 'nowrap',
+                  opacity: isZero ? 0.45 : 1
+                }}
+              >
+                {value}
+              </div>
+            </div>
+          )
+        })}
+        <div style={{ marginLeft: 'auto' }}>
+          <EuiButtonEmpty
+            size="s"
+            color="primary"
+            iconType={showAll ? 'chevronSingleUp' : 'chevronSingleDown'}
+            iconSide="right"
+            onClick={() => setShowAll((v) => !v)}
+          >
+            {showAll ? 'Hide all statistics' : 'All statistics'}
+          </EuiButtonEmpty>
+        </div>
+      </div>
+      {showAll && (
+        <>
+          <EuiHorizontalRule margin="m" />
+          {idx.uuid && (
             <EuiText size="xs" color="subdued">
               uuid: {idx.uuid}
             </EuiText>
-          </EuiFlexItem>
-        )}
-      </EuiFlexGroup>
-      <EuiSpacer size="s" />
-      <StatsPanels stats={stats} hideZero={hideZero} columns={3} />
-      <EuiSpacer size="s" />
-      <LazyJson id={`ds-index-raw-${name}`} value={idx} />
+          )}
+          <EuiSpacer size="s" />
+          <StatsPanels stats={stats} hideZero={hideZero} columns={3} />
+          <EuiSpacer size="s" />
+          <LazyJson id={`ds-index-raw-${name}`} value={idx} />
+        </>
+      )}
     </div>
   )
 })
 
 // Result of GET <datastream>/_stats, loaded when the row is expanded
-const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }) {
+const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row, version, onAction }) {
+  const [showStats, setShowStats] = useState(false)
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -426,9 +906,10 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
     }
   }, [cluster.name, row.name])
 
+  // version changes after an action (rollover, index deletion, ...) to reload the statistics
   useEffect(() => {
     load()
-  }, [load])
+  }, [load, version])
 
   const dsIndices = row.ds.indices
   const backing = useMemo(() => {
@@ -492,6 +973,9 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
     }
   })
 
+  // the last backing index is the write index, Elasticsearch refuses to delete it
+  const writeIndex = dsIndices && dsIndices.length ? dsIndices[dsIndices.length - 1].index_name : null
+
   const columns = [
     {
       width: '40px',
@@ -516,7 +1000,31 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
     { field: 'docs', name: 'Documents', sortable: true, render: formatNumber },
     { field: 'size', name: 'Size on disk', sortable: true, render: formatBytes },
     { field: 'ilm', name: 'ILM', sortable: true, render: (v) => v || '-' },
-    { field: 'managedBy', name: 'Managed by', sortable: true, render: (v) => v || '-' }
+    { field: 'managedBy', name: 'Managed by', sortable: true, render: (v) => v || '-' },
+    {
+      name: 'Actions',
+      width: '90px',
+      render: (item) => (
+        <EuiFlexGroup gutterSize="none" responsive={false}>
+          <EuiFlexItem grow={false}>
+            <ActionButton
+              label="Slow log settings"
+              icon="clock"
+              onClick={() => onAction({ type: 'slowlog', name: item.name, isDataStream: false })}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <ActionButton
+              label={item.name === writeIndex ? 'Write index cannot be deleted (rollover first)' : 'Delete index'}
+              icon="trash"
+              color="danger"
+              disabled={item.name === writeIndex}
+              onClick={() => onAction({ type: 'delete-index', name: item.name })}
+            />
+          </EuiFlexItem>
+        </EuiFlexGroup>
+      )
+    }
   ]
 
   return (
@@ -533,6 +1041,15 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
           <EuiSwitch label="Hide zero values" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} />
         </EuiFlexItem>
         <EuiFlexItem grow={false}>
+          <EuiButton
+            size="s"
+            iconType={showStats ? 'eye' : 'database'}
+            onClick={() => setShowStats((v) => !v)}
+          >
+            {showStats ? 'Hide data stream statistics' : 'Show data stream statistics'}
+          </EuiButton>
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
           <EuiButton size="s" iconType="refresh" onClick={load} isLoading={loading}>
             Reload
           </EuiButton>
@@ -545,16 +1062,32 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
         </EuiFlexItem>
       </EuiFlexGroup>
       <EuiSpacer size="s" />
-      <EuiFlexGroup gutterSize="s" wrap responsive={false}>
-        <Headline title={formatNumber(stats.docs && stats.docs.count)} description="Documents" />
-        <Headline title={formatNumber(stats.docs && stats.docs.deleted)} description="Deleted" />
-        <Headline title={formatBytes(stats.store && stats.store.size_in_bytes)} description="Size on disk" />
-        <Headline title={formatNumber(stats.shard_stats && stats.shard_stats.total_count)} description="Shards" />
-        <Headline title={formatNumber(backing.length)} description="Backing indices" />
-        <TimeHeadline title="Min @timestamp" state={range} value={range.min} />
-        <TimeHeadline title="Max @timestamp" state={range} value={range.max} />
-      </EuiFlexGroup>
-      <EuiSpacer size="m" />
+      {showStats && (
+        <>
+      <Block
+        icon="database"
+        color={DATASTREAM_BLOCK_COLOR}
+        title="Data stream statistics"
+        subtitle={`${row.name} · totals over all backing indices`}
+        tinted
+      >
+        <EuiFlexGroup gutterSize="s" wrap responsive={false}>
+          <Headline title={formatNumber(stats.docs && stats.docs.count)} description="Documents" />
+          <Headline title={formatNumber(stats.docs && stats.docs.deleted)} description="Deleted" />
+          <Headline title={formatBytes(stats.store && stats.store.size_in_bytes)} description="Size on disk" />
+          <Headline title={formatNumber(stats.shard_stats && stats.shard_stats.total_count)} description="Shards" />
+          <Headline title={formatNumber(backing.length)} description="Backing indices" />
+          <TimeHeadline title="Min @timestamp" state={range} value={range.min} />
+          <TimeHeadline title="Max @timestamp" state={range} value={range.max} />
+        </EuiFlexGroup>
+        <EuiSpacer size="m" />
+        <StatsPanels stats={stats} hideZero={hideZero} columns={3} />
+        <EuiSpacer size="m" />
+        <LazyJson id={`ds-raw-${row.name}`} value={data} />
+      </Block>
+      <EuiSpacer size="l" />
+        </>
+      )}
       <EuiBasicTable
         tableCaption={`Backing indices of ${row.name}`}
         items={pageItems}
@@ -577,14 +1110,6 @@ const DatastreamDetails = React.memo(function DatastreamDetails({ cluster, row }
           pageSizeOptions: [10, 25, 50, 100]
         }}
       />
-      <EuiSpacer size="s" />
-      <EuiText size="xs" color="subdued">
-        Expand a backing index to see its full statistics. Totals for the whole data stream:
-      </EuiText>
-      <EuiSpacer size="s" />
-      <StatsPanels stats={stats} hideZero={hideZero} columns={3} />
-      <EuiSpacer size="m" />
-      <LazyJson id={`ds-raw-${row.name}`} value={data} />
     </div>
   )
 })
@@ -599,6 +1124,9 @@ export default function Datastreams({ cluster }) {
   const [sort, setSort] = useState({ field: 'name', direction: 'asc' })
   const [pageIndex, setPageIndex] = useState(0)
   const [pageSize, setPageSize] = useState(25)
+  const [dialog, setDialog] = useState(null)
+  const [notice, setNotice] = useState(null)
+  const [version, setVersion] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -619,6 +1147,40 @@ export default function Datastreams({ cluster }) {
   useEffect(() => {
     load()
   }, [load])
+
+  const afterAction = useCallback(
+    (result) => {
+      setDialog(null)
+      setNotice(result)
+      setVersion((v) => v + 1)
+      load()
+    },
+    [load]
+  )
+
+  const rollover = useCallback(
+    async (name) => {
+      setNotice(null)
+      try {
+        const res = await window.elcat.post(cluster.name, `${enc(name)}/_rollover`)
+        const text = res && res.rolled_over
+          ? `Data stream ${name} rolled over: ${res.old_index} → ${res.new_index}`
+          : `Data stream ${name} was not rolled over`
+        afterAction({ color: res && res.rolled_over ? 'success' : 'warning', text })
+      } catch (e) {
+        setNotice({ color: 'danger', text: `Rollover of ${name} failed: ${errorMessage(e)}` })
+      }
+    },
+    [cluster.name, afterAction]
+  )
+
+  const onAction = useCallback(
+    (action) => {
+      if (action.type === 'rollover') rollover(action.name)
+      else setDialog(action)
+    },
+    [rollover]
+  )
 
   useEffect(() => {
     if (!autoRefresh) return undefined
@@ -680,7 +1242,11 @@ export default function Datastreams({ cluster }) {
   const expandedMap = {}
   Object.keys(expanded).forEach((name) => {
     const row = rows.find((r) => r.name === name)
-    if (row) expandedMap[name] = <DatastreamDetails cluster={cluster} row={row} />
+    if (row) {
+      expandedMap[name] = (
+        <DatastreamDetails cluster={cluster} row={row} version={version} onAction={onAction} />
+      )
+    }
   })
 
   const columns = [
@@ -732,6 +1298,36 @@ export default function Datastreams({ cluster }) {
       name: 'Max @timestamp',
       sortable: true,
       render: (_, row) => <TimeCell state={timeRanges[row.name]} value={timeRanges[row.name] && timeRanges[row.name].max} />
+    },
+    {
+      name: 'Actions',
+      width: '130px',
+      render: (row) => (
+        <EuiFlexGroup gutterSize="none" responsive={false}>
+          <EuiFlexItem grow={false}>
+            <ActionButton
+              label="Rollover data stream"
+              icon="refresh"
+              onClick={() => onAction({ type: 'rollover', name: row.name })}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <ActionButton
+              label="Slow log settings"
+              icon="clock"
+              onClick={() => onAction({ type: 'slowlog', name: row.name, isDataStream: true })}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <ActionButton
+              label="Delete data stream"
+              icon="trash"
+              color="danger"
+              onClick={() => onAction({ type: 'delete-ds', name: row.name })}
+            />
+          </EuiFlexItem>
+        </EuiFlexGroup>
+      )
     }
   ]
 
@@ -752,6 +1348,12 @@ export default function Datastreams({ cluster }) {
             <EuiCallOut title="Request failed" color="danger" iconType="warning">
               <p>{error}</p>
             </EuiCallOut>
+            <EuiSpacer />
+          </>
+        )}
+        {notice && (
+          <>
+            <EuiCallOut title={notice.text} color={notice.color} size="s" onDismiss={() => setNotice(null)} />
             <EuiSpacer />
           </>
         )}
@@ -801,6 +1403,7 @@ export default function Datastreams({ cluster }) {
           }}
         />
       </EuiPageTemplate.Section>
+      <ActionDialog cluster={cluster.name} dialog={dialog} onClose={() => setDialog(null)} onDone={afterAction} />
     </>
   )
 }
