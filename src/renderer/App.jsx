@@ -23,6 +23,8 @@ import Recovery from './pages/Recovery'
 import Cluster from './pages/Cluster'
 import Indices from './pages/Indices'
 import Datastreams from './pages/Datastreams'
+import Slowlog from './pages/Slowlog'
+import { useShardAllocation } from './ShardAllocationActions'
 import {
   HEALTH_PATH,
   RECOVERY_PATH,
@@ -41,6 +43,7 @@ const PAGES = [
   { id: 'nodes', name: 'Nodes', icon: 'database', component: Nodes },
   { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: Indices },
   { id: 'datastreams', name: 'Datastream', icon: 'logstashInput', component: Datastreams },
+  { id: 'slowlog', name: 'Slowlog', icon: 'clock', component: Slowlog },
   { id: 'shards', name: 'Shards', icon: 'grid', component: Shards },
   { id: 'transport', name: 'Transport', icon: 'merge', component: Transport },
   { id: 'http', name: 'HTTP', icon: 'globe', component: Http },
@@ -142,6 +145,9 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
   const page = PAGES.find((p) => p.id === pageId)
   const Page = page.component
   const clusterInfo = config && config.clusters.find((c) => c.name === cluster)
+  const shardAllocation = useShardAllocation(clusterInfo || null, refreshRouting)
+  const allocationLocked = !!routing && routing.allocation.value === 'none'
+  const rebalanceLocked = !!routing && routing.rebalance.value === 'none'
 
   let body
   if (configError) {
@@ -173,6 +179,7 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
 
   return (
     <>
+      {shardAllocation.dialogs}
       <EuiHeader
         position="fixed"
         sections={[
@@ -223,8 +230,20 @@ export default function App({ theme = 'system', setTheme = () => {} }) {
               ...(routing
                 ? [
                     <StatusDivider key="divider" />,
-                    <RoutingStatusBadge key="allocation" label="Allocation" setting={routing.allocation} />,
-                    <RoutingStatusBadge key="rebalance" label="Rebalance" setting={routing.rebalance} />
+                    <RoutingStatusBadge
+                      key="allocation"
+                      label="Allocation"
+                      setting={routing.allocation}
+                      actionHint={allocationLocked ? 'click to unlock' : 'click to lock'}
+                      onClick={clusterInfo ? () => shardAllocation.request('allocation', allocationLocked ? 'unlock' : 'lock') : undefined}
+                    />,
+                    <RoutingStatusBadge
+                      key="rebalance"
+                      label="Rebalance"
+                      setting={routing.rebalance}
+                      actionHint={rebalanceLocked ? 'click to unlock' : 'click to lock'}
+                      onClick={clusterInfo ? () => shardAllocation.request('rebalance', rebalanceLocked ? 'unlock' : 'lock') : undefined}
+                    />
                   ]
                 : [
                     <EuiText key="unknown" size="xs" color="subdued">

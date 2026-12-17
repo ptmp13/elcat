@@ -9,6 +9,19 @@ npm install
 npm start        # builds the renderer bundle (dist/) and launches Electron
 ```
 
+## Kibana links
+
+On the Slowlog page an expanded row that came from Kibana (its `elasticsearch.slowlog.id` contains dashboard / lens ids)
+shows links to the dashboard, the dashboard with the panel maximized, and Lens. The Kibana url is taken from the optional
+`kibana` option of a cluster in `config.yml`; if it is not set, `/elastic` at the end of `address` is replaced by `/kibana`.
+
+```yaml
+clusters:
+  - name: prod
+    address: https://host/elastic
+    kibana: https://host/kibana
+```
+
 ## Build
 
 Build a standalone macOS app (`elcat.app`) with [`@electron/packager`](https://github.com/electron/packager):

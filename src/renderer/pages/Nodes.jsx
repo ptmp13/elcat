@@ -4,8 +4,6 @@ import {
   EuiBadge,
   EuiButtonIcon,
   EuiCallOut,
-  EuiCodeBlock,
-  EuiConfirmModal,
   EuiFlexGrid,
   EuiFlexGroup,
   EuiFlexItem,
@@ -31,30 +29,6 @@ const REFRESH_INTERVAL_MS = 5000
 const HISTORY_LIMIT = 60
 const COLUMNS_KEY = 'elcat.nodes.columns'
 const HIDE_EMPTY_KEY = 'elcat.nodes.hideEmpty'
-const SETTINGS_PATH = '_cluster/settings'
-const LOCK_SETTINGS = {
-  transient: {
-    'cluster.routing.allocation.enable': 'none',
-    'cluster.routing.rebalance.enable': 'none'
-  }
-}
-const UNLOCK_SETTINGS = {
-  transient: {
-    cluster: {
-      routing: {
-        'allocation.cluster_concurrent_rebalance': 10,
-        'allocation.node_concurrent_recoveries': 10,
-        'allocation.enable': 'all',
-        'rebalance.enable': 'primaries'
-      }
-    },
-    indices: {
-      breaker: {
-        'total.limit': '95%'
-      }
-    }
-  }
-}
 // all metrics of the nodes stats API (https://www.elastic.co/docs/api/elasticsearch/operation/operation-nodes-stats)
 const NODES_STATS_PATH = '_nodes/stats'
 
@@ -64,17 +38,6 @@ const ROUTING_PATH =
   '_cluster/state/routing_table?filter_path=routing_table.indices.*.shards.*.node,routing_table.indices.*.shards.*.primary'
 
 
-const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
-
-// credentials are not available in the renderer, so the command has none; add -u / -H 'Authorization: ...' if needed
-function buildCurl(cluster, body) {
-  const base = cluster.address.replace(/\/+$/, '')
-  const insecure = cluster.insecure && /^https:/i.test(base) ? ' -k' : ''
-  return (
-    `curl${insecure} -X PUT ${shellQuote(`${base}/${SETTINGS_PATH}`)}` +
-    ` -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body, null, 2))}`
-  )
-}
 
 function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) return '-'
@@ -744,7 +707,7 @@ function ReadmeFlyout({ onClose }) {
   )
 }
 
-export default function Nodes({ cluster, refreshRouting }) {
+export default function Nodes({ cluster }) {
   const [rows, setRows] = useState([])
   const [history, setHistory] = useState([])
   const [loading, setLoading] = useState(true)
@@ -754,40 +717,8 @@ export default function Nodes({ cluster, refreshRouting }) {
   const [masterId, setMasterId] = useState(null)
   const [expanded, setExpanded] = useState({})
   const [hideEmpty, setHideEmpty] = useState(() => localStorage.getItem(HIDE_EMPTY_KEY) === 'true')
-  const [pendingAction, setPendingAction] = useState(null) // 'lock' | 'unlock'
-  const [applying, setApplying] = useState(false)
-  const [actionResult, setActionResult] = useState(null) // { color, title, text }
-  const [copied, setCopied] = useState(null) // 'lock' | 'unlock'
   const previous = useRef(null)
 
-  const copyCurl = async (action) => {
-    try {
-      await navigator.clipboard.writeText(buildCurl(cluster, action === 'lock' ? LOCK_SETTINGS : UNLOCK_SETTINGS))
-      setCopied(action)
-      setTimeout(() => setCopied((c) => (c === action ? null : c)), 1500)
-    } catch (e) {
-      setActionResult({ color: 'danger', title: 'Failed to copy curl command', text: e.message })
-    }
-  }
-
-  const applyAllocation = async () => {
-    const lock = pendingAction === 'lock'
-    setApplying(true)
-    try {
-      await window.elcat.put(cluster.name, SETTINGS_PATH, lock ? LOCK_SETTINGS : UNLOCK_SETTINGS)
-      setActionResult({
-        color: 'success',
-        title: lock ? 'Shard allocation locked' : 'Shard allocation unlocked',
-        text: `PUT ${SETTINGS_PATH} succeeded.`
-      })
-    } catch (e) {
-      setActionResult({ color: 'danger', title: `Failed to ${lock ? 'lock' : 'unlock'} shard allocation`, text: e.message })
-    } finally {
-      setApplying(false)
-      setPendingAction(null)
-      if (refreshRouting) refreshRouting()
-    }
-  }
 
   const { visibleColumns, tools, applyExclude } = useColumnsPicker(COLUMNS_KEY, columns, ['node'])
 
@@ -889,48 +820,6 @@ export default function Nodes({ cluster, refreshRouting }) {
             </EuiButton>
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
-            <EuiFlexGroup gutterSize="xs" responsive={false} wrap={false} alignItems="center">
-              <EuiFlexItem grow={false}>
-                <EuiButton size="s" iconType="lock" color="warning" onClick={() => setPendingAction('lock')}>
-                  Lock shard allocation
-                </EuiButton>
-              </EuiFlexItem>
-              <EuiFlexItem grow={false}>
-                <EuiToolTip content={copied === 'lock' ? 'Copied!' : 'Copy curl command (lock)'}>
-                  <EuiButtonIcon
-                    iconType={copied === 'lock' ? 'check' : 'copy'}
-                    size="s"
-                    color="warning"
-                    display="base"
-                    aria-label="Copy curl command to lock shard allocation"
-                    onClick={() => copyCurl('lock')}
-                  />
-                </EuiToolTip>
-              </EuiFlexItem>
-            </EuiFlexGroup>
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
-            <EuiFlexGroup gutterSize="xs" responsive={false} wrap={false} alignItems="center">
-              <EuiFlexItem grow={false}>
-                <EuiButton size="s" iconType="lockOpen" color="success" onClick={() => setPendingAction('unlock')}>
-                  Unlock shard allocation
-                </EuiButton>
-              </EuiFlexItem>
-              <EuiFlexItem grow={false}>
-                <EuiToolTip content={copied === 'unlock' ? 'Copied!' : 'Copy curl command (unlock)'}>
-                  <EuiButtonIcon
-                    iconType={copied === 'unlock' ? 'check' : 'copy'}
-                    size="s"
-                    color="success"
-                    display="base"
-                    aria-label="Copy curl command to unlock shard allocation"
-                    onClick={() => copyCurl('unlock')}
-                  />
-                </EuiToolTip>
-              </EuiFlexItem>
-            </EuiFlexGroup>
-          </EuiFlexItem>
-          <EuiFlexItem grow={false}>
             <EuiButton size="s" iconType="documentation" onClick={() => setShowReadme(true)}>
               Readme
             </EuiButton>
@@ -939,38 +828,7 @@ export default function Nodes({ cluster, refreshRouting }) {
         </div>
       </EuiPageTemplate.Header>
       {showReadme && <ReadmeFlyout onClose={() => setShowReadme(false)} />}
-      {pendingAction && (
-        <EuiConfirmModal
-          title={pendingAction === 'lock' ? 'Lock shard allocation?' : 'Unlock shard allocation?'}
-          onCancel={() => setPendingAction(null)}
-          onConfirm={applyAllocation}
-          cancelButtonText="Cancel"
-          confirmButtonText={pendingAction === 'lock' ? 'Lock' : 'Unlock'}
-          buttonColor={pendingAction === 'lock' ? 'warning' : 'success'}
-          isLoading={applying}
-        >
-          <p>
-            <code>PUT {SETTINGS_PATH}</code> on {cluster.name} ({cluster.address}) with:
-          </p>
-          <EuiCodeBlock language="json" fontSize="s" isCopyable>
-            {JSON.stringify(pendingAction === 'lock' ? LOCK_SETTINGS : UNLOCK_SETTINGS, null, 2)}
-          </EuiCodeBlock>
-        </EuiConfirmModal>
-      )}
       <EuiPageTemplate.Section>
-        {actionResult && (
-          <>
-            <EuiCallOut
-              title={actionResult.title}
-              color={actionResult.color}
-              iconType={actionResult.color === 'success' ? 'check' : 'warning'}
-              onDismiss={() => setActionResult(null)}
-            >
-              <p>{actionResult.text}</p>
-            </EuiCallOut>
-            <EuiSpacer />
-          </>
-        )}
         {error && (
           <>
             <EuiCallOut title="Request failed" color="danger" iconType="warning">

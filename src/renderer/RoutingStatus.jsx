@@ -21,7 +21,7 @@ export function parseRoutingStatus(response) {
   }
 }
 
-function StatusBadge({ tooltip, label, value, color, iconType }) {
+function StatusBadge({ tooltip, label, value, color, iconType, onClick }) {
   const { euiTheme } = useEuiTheme()
   const c = euiTheme.colors
   const accent = { success: c.success, warning: c.warning, danger: c.danger }[color]
@@ -30,6 +30,18 @@ function StatusBadge({ tooltip, label, value, color, iconType }) {
     <EuiToolTip content={tooltip}>
       <span
         tabIndex={0}
+        role={onClick ? 'button' : undefined}
+        onClick={onClick}
+        onKeyDown={
+          onClick
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  onClick()
+                }
+              }
+            : undefined
+        }
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -43,7 +55,7 @@ function StatusBadge({ tooltip, label, value, color, iconType }) {
           fontSize: 12,
           lineHeight: 1,
           whiteSpace: 'nowrap',
-          cursor: 'default'
+          cursor: onClick ? 'pointer' : 'default'
         }}
       >
         <EuiIcon type={iconType} size="s" color={accent || c.subduedText} aria-hidden="true" />
@@ -72,16 +84,17 @@ export function StatusDivider() {
   )
 }
 
-export function RoutingStatusBadge({ label, setting }) {
+export function RoutingStatusBadge({ label, setting, onClick, actionHint }) {
   const locked = setting.value === 'none'
   const color = locked ? 'danger' : setting.value === 'all' ? 'success' : 'warning'
   return (
     <StatusBadge
-      tooltip={`${label}: ${setting.value} (${setting.source})`}
+      tooltip={`${label}: ${setting.value} (${setting.source})${actionHint ? ` - ${actionHint}` : ''}`}
       label={label}
       value={setting.value}
       color={color}
       iconType={locked ? 'lock' : 'lockOpen'}
+      onClick={onClick}
     />
   )
 }
