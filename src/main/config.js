@@ -13,13 +13,6 @@ function resolveConfigPath() {
   return candidates.find((p) => fs.existsSync(p)) || candidates[candidates.length - 1]
 }
 
-// Kibana base url: explicit "kibana" option, otherwise derived from the address (.../elastic -> .../kibana)
-function kibanaUrl(c, address) {
-  if (c.kibana) return String(c.kibana).replace(/\/+$/, '')
-  if (/\/elastic\/*$/i.test(address)) return address.replace(/\/elastic\/*$/i, '/kibana')
-  return undefined
-}
-
 function loadConfig() {
   const file = resolveConfigPath()
   if (!fs.existsSync(file)) {
@@ -37,7 +30,6 @@ function loadConfig() {
       name: String(c.name),
       address: String(c.address),
       insecure: c.insecure === true,
-      kibana: kibanaUrl(c, String(c.address)),
       username: c.username ? String(c.username) : undefined,
       password: c.password !== undefined ? String(c.password) : undefined,
       apiKey: c.apiKey ? String(c.apiKey) : undefined

@@ -1,5 +1,5 @@
 const path = require('path')
-const { app, BrowserWindow, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, ipcMain } = require('electron')
 const { loadConfig } = require('./config')
 const { esGet, esPut, esPost, esDelete } = require('./elastic')
 
@@ -18,11 +18,6 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false
     }
-  })
-  // external links (e.g. Kibana) open in the system browser
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
-    return { action: 'deny' }
   })
   win.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'))
 }
@@ -45,7 +40,7 @@ app.whenReady().then(() => {
     // never expose credentials to the renderer
     return {
       file,
-      clusters: clusters.map(({ name, address, insecure, kibana }) => ({ name, address, insecure, kibana }))
+      clusters: clusters.map(({ name, address, insecure }) => ({ name, address, insecure }))
     }
   })
   handle('es:get', (cluster, requestPath) => esGet(cluster, requestPath))

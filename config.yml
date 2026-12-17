@@ -21,4 +21,3 @@ clusters:
     insecure: true
     username: admin
     password: c134339856e0186b3da8
-    # kibana: https://dashboard.ftech.wb.ru/kibana # optional, default: address with /elastic replaced by /kibana
