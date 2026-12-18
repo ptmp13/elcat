@@ -24,6 +24,7 @@ import {
 } from '@elastic/eui'
 import { useColumnsPicker } from '../ColumnsPicker'
 import AnimatedProgress from '../AnimatedProgress'
+import NodeRemovalSimulator from '../NodeRemovalSimulator'
 
 const REFRESH_INTERVAL_MS = 5000
 const HISTORY_LIMIT = 60
@@ -854,6 +855,8 @@ export default function Nodes({ cluster }) {
           </>
         )}
         <MasterPanel master={master} row={masterRow} eligible={eligible} loading={initial} />
+        <EuiSpacer />
+        <NodeRemovalSimulator cluster={cluster} rows={rows} attributes={attributes} />
         <EuiSpacer />
         <EuiSwitch
           label={`Auto refresh (${REFRESH_INTERVAL_MS / 1000}s) - also records cluster state rates`}
