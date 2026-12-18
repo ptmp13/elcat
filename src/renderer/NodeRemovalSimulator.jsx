@@ -157,14 +157,36 @@ function groupUnassigned(entries) {
     const key = `${e.primary}|${e.reasons.join(',')}|${e.enable || ''}|${e.lostOn || ''}`
     const g = map[key] || (map[key] = { key, primary: e.primary, why: reasonInfo(e), shards: 0, indices: {} })
     g.shards += e.count
-    g.indices[e.index] = (g.indices[e.index] || 0) + e.count
+    const idx = g.indices[e.index] || (g.indices[e.index] = { count: 0, shards: {} })
+    idx.count += e.count
+    idx.shards[e.shard] = (idx.shards[e.shard] || 0) + e.count
   })
   return Object.values(map)
-    .map((g) => ({ ...g, indices: Object.entries(g.indices).sort((a, b) => b[1] - a[1]) }))
+    .map((g) => ({
+      ...g,
+      indices: Object.entries(g.indices)
+        .map(([index, v]) => [
+          index,
+          v.count,
+          Object.entries(v.shards)
+            .map(([shard, count]) => [Number(shard), count])
+            .sort((a, b) => a[0] - b[0])
+        ])
+        .sort((a, b) => b[1] - a[1])
+    }))
     .sort((a, b) => Number(b.primary) - Number(a.primary) || b.shards - a.shards)
 }
 
 const MAX_INDEX_BADGES = 8
+const MAX_SHARDS_SHOWN = 6
+
+// "[1]" / "[0, 1, 4, … +3]"; a copy count is added for replicas when several copies of a shard are missing ("[2×2]")
+function shardsLabel(shards, primary) {
+  const part = (s) => (!primary && s[1] > 1 ? `${s[0]}×${s[1]}` : `${s[0]}`)
+  const list = shards.slice(0, MAX_SHARDS_SHOWN).map(part)
+  if (shards.length > MAX_SHARDS_SHOWN) list.push(`… +${shards.length - MAX_SHARDS_SHOWN}`)
+  return `[${list.join(', ')}]`
+}
 
 function UnassignedGroup({ group }) {
   const color = group.primary ? 'danger' : 'warning'
@@ -200,9 +222,9 @@ function UnassignedGroup({ group }) {
         </div>
       ))}
       <EuiFlexGroup gutterSize="xs" wrap responsive={false} alignItems="center">
-        {shown.map(([index, count]) => (
+        {shown.map(([index, , shards]) => (
           <EuiFlexItem grow={false} key={index}>
-            <EuiBadge color="hollow">{count > 1 ? `${index} ×${count}` : index}</EuiBadge>
+            <EuiBadge color="hollow">{`${index} ${shardsLabel(shards, group.primary)}`}</EuiBadge>
           </EuiFlexItem>
         ))}
         {group.indices.length > shown.length && (
