@@ -971,8 +971,50 @@ const SHARD_COLUMNS = [
     dataType: 'number',
     width: '120px',
     render: (v) => (v == null ? '-' : formatBytes(v))
+  },
+  {
+    field: 'diskPercent',
+    name: 'Node disk usage',
+    sortable: true,
+    dataType: 'number',
+    width: '230px',
+    render: (v, row) =>
+      v == null ? (
+        '-'
+      ) : (
+        <EuiToolTip
+          content={`${row.node}: ${formatBytes(row.diskUsed)} used, ${formatBytes(row.diskAvail)} free of ${formatBytes(row.diskTotal)}`}
+        >
+          <EuiHealth color={v >= 95 ? 'danger' : v >= 85 ? 'warning' : 'success'}>
+            {formatBytes(row.diskUsed)} / {formatBytes(row.diskTotal)} ({v}%)
+          </EuiHealth>
+        </EuiToolTip>
+      )
   }
 ]
+
+const ALLOCATION_PATH = '_cat/allocation?format=json&bytes=b&h=node,disk.used,disk.avail,disk.total,disk.percent'
+
+const numOrNull = (v) => {
+  if (v == null || v === '') return null
+  const n = Number(v)
+  return Number.isNaN(n) ? null : n
+}
+
+// _cat/allocation -> { <node name>: { used, avail, total, percent } }
+function diskByNode(response) {
+  const map = {}
+  ;(Array.isArray(response) ? response : []).forEach((a) => {
+    if (!a.node) return
+    map[a.node] = {
+      used: numOrNull(a['disk.used']),
+      avail: numOrNull(a['disk.avail']),
+      total: numOrNull(a['disk.total']),
+      percent: numOrNull(a['disk.percent'])
+    }
+  })
+  return map
+}
 
 const NODES_PATH = '_nodes?filter_path=nodes.*.name,nodes.*.roles'
 const REROUTE_PATH = '_cluster/reroute'
@@ -991,6 +1033,7 @@ const moveBody = (index, shard, fromNode, toNode) => ({
 // Shards of one backing index: GET _cat/shards/<index>
 function IndexShards({ cluster, name }) {
   const [shards, setShards] = useState(null)
+  const [disks, setDisks] = useState({})
   const [error, setError] = useState(null)
   const [sort, setSort] = useState({ field: 'shard', direction: 'asc' })
   const [reloadKey, setReloadKey] = useState(0)
@@ -1002,10 +1045,14 @@ function IndexShards({ cluster, name }) {
 
   useEffect(() => {
     let cancelled = false
-    window.elcat
-      .get(cluster, `_cat/shards/${enc(name)}?format=json&bytes=b&h=shard,prirep,state,node,store`)
-      .then((res) => {
+    Promise.all([
+      window.elcat.get(cluster, `_cat/shards/${enc(name)}?format=json&bytes=b&h=shard,prirep,state,node,store`),
+      // disk usage is optional: the shards are still shown when it cannot be loaded
+      window.elcat.get(cluster, ALLOCATION_PATH).catch(() => null)
+    ])
+      .then(([res, allocation]) => {
         if (cancelled) return
+        setDisks(diskByNode(allocation))
         const list = (Array.isArray(res) ? res : []).map((s) => {
           const size = s.store == null || s.store === '' ? null : Number(s.store)
           return {
@@ -1102,13 +1149,17 @@ function IndexShards({ cluster, name }) {
   const sorted = useMemo(() => {
     if (!shards) return []
     const dir = sort.direction === 'asc' ? 1 : -1
-    return [...shards].sort((a, b) => {
+    const withDisk = shards.map((s) => {
+      const d = disks[s.node] || {}
+      return { ...s, diskUsed: d.used, diskAvail: d.avail, diskTotal: d.total, diskPercent: d.percent }
+    })
+    return withDisk.sort((a, b) => {
       const x = a[sort.field]
       const y = b[sort.field]
       if (typeof x === 'number' || typeof y === 'number') return ((x ?? -1) - (y ?? -1)) * dir
       return String(x ?? '').localeCompare(String(y ?? '')) * dir
     })
-  }, [shards, sort])
+  }, [shards, disks, sort])
 
   if (error) {
     return (
