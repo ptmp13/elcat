@@ -18,6 +18,7 @@ import Tasks from './pages/Tasks'
 import Shards from './pages/Shards'
 import Transport from './pages/Transport'
 import Nodes from './pages/Nodes'
+import NodeRemoval from './pages/NodeRemoval'
 import Http from './pages/Http'
 import Recovery from './pages/Recovery'
 import Cluster from './pages/Cluster'
@@ -41,6 +42,7 @@ const PAGES = [
   { id: 'cluster', name: 'Cluster', icon: 'cluster', component: Cluster },
   { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
   { id: 'nodes', name: 'Nodes', icon: 'database', component: Nodes },
+  { id: 'node-removal', name: 'Check remove node', icon: 'minusInCircle', component: NodeRemoval },
   { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: Indices },
   { id: 'datastreams', name: 'Datastream', icon: 'logstashInput', component: Datastreams },
   { id: 'slowlog', name: 'Slowlog', icon: 'clock', component: Slowlog },

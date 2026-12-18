@@ -277,27 +277,48 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
     missing: Math.max(0, g.wanted - g.replicas.length),
     lostOn: null
   }))
+  // where the copies of every shard live in each phase: { p: primary node name, r: [replica node names], missing }
+  const placements = {}
+  const snapshot = (phase) => {
+    work.forEach((g) => {
+      const key = `${g.index}|${g.shard}`
+      const entry = placements[key] || (placements[key] = {})
+      entry[phase] = {
+        p: g.primary ? nameOf(g.primary.node) : null,
+        r: g.replicas.map((r) => nameOf(r.node)),
+        missing: g.missing
+      }
+    })
+  }
+  snapshot('now')
   const nowSummary = summarize(work)
   let load = computeLoad(work)
   const nowLoad = load
 
   // 1. the nodes disappear: replicas are promoted, copies on those nodes are gone
   const loss = { promoted: 0, primariesLost: 0, copiesLost: 0, dropped: 0 }
+  // per shard copy: what happens to it (kind: lost | promoted | rebuilt | moved)
+  const events = []
   work.forEach((g) => {
     const info = ix(g.index)
     const primaryLost = g.primary && off.has(g.primary.node)
     if (primaryLost) {
       g.lostOn = nameOf(g.primary.node)
+      events.push({ kind: 'lost', index: g.index, shard: g.shard, primary: true, from: g.lostOn })
       g.primary = null
       loss.copiesLost += 1
     }
     const before = g.replicas.length
+    g.replicas.filter((r) => off.has(r.node)).forEach((r) => {
+      events.push({ kind: 'lost', index: g.index, shard: g.shard, primary: false, from: nameOf(r.node) })
+    })
     g.replicas = g.replicas.filter((r) => !off.has(r.node))
     loss.copiesLost += before - g.replicas.length
     if (primaryLost) {
       const i = g.replicas.findIndex((r) => r.active)
       if (i >= 0) {
         g.primary = { node: g.replicas[i].node, active: true }
+        events.push({ kind: 'promoted', index: g.index, shard: g.shard, primary: true, from: g.lostOn, to: nameOf(g.primary.node) })
         g.replicas.splice(i, 1)
         loss.promoted += 1
       } else {
@@ -316,6 +337,7 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
     g.missing = Math.max(0, g.wanted - g.replicas.length)
     g.copies = g.wanted + 1
   })
+  snapshot('loss')
   const lossSummary = summarize(work)
   load = computeLoad(work)
   const lossLoad = { total: { ...load.total } }
@@ -376,6 +398,15 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
         })
         break
       }
+      events.push({
+        kind: 'rebuilt',
+        index: g.index,
+        shard: g.shard,
+        primary: false,
+        from: nameOf(g.primary.node),
+        to: best.name,
+        bytes: info.bytes
+      })
       g.replicas.push({ node: best.id, active: true })
       load.total[best.id] = (load.total[best.id] || 0) + 1
       const m = load.idx[g.index] || (load.idx[g.index] = {})
@@ -388,6 +419,7 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
     }
     g.missing = left
   })
+  snapshot('allocation')
   const recoverySummary = summarize(work)
   const recoveryLoad = { total: { ...load.total } }
   const rounds = recovery.targets.size
@@ -425,6 +457,7 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
               if (check(g, lo.n, copyNodes(g, hi.n.id))) continue
               copy.node = lo.n.id
               const bytes = ix(g.index).bytes
+              events.push({ kind: 'moved', index: g.index, shard: g.shard, primary: isPrimary, from: hi.n.name, to: lo.n.name, bytes })
               hi.n.extra -= bytes
               lo.n.extra += bytes
               load.total[hi.n.id] -= 1
@@ -456,6 +489,7 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
       }
     }
   }
+  snapshot('rebalance')
   const finalLoad = load
 
   // data that only existed on the removed nodes comes back when a node returns - if the settings allow it
@@ -491,6 +525,8 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
       rebalance: finalLoad.total[n.id] || 0
     })),
     unassigned,
+    events,
+    placements,
     returning: { red: redOnLoss.length, recoverable: returnRecoverable }
   }
 }

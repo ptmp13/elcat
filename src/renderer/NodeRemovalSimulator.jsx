@@ -5,6 +5,7 @@ import {
   EuiButtonEmpty,
   EuiButtonIcon,
   EuiCallOut,
+  EuiFieldSearch,
   EuiFilterButton,
   EuiFilterGroup,
   EuiFlexGroup,
@@ -13,7 +14,10 @@ import {
   EuiFormRow,
   EuiHealth,
   EuiIcon,
+  EuiLink,
   EuiPanel,
+  EuiPopover,
+  EuiPopoverTitle,
   EuiSelect,
   EuiSpacer,
   EuiText,
@@ -189,6 +193,297 @@ function shardsLabel(shards, primary) {
   const list = shards.slice(0, MAX_SHARDS_SHOWN).map(part)
   if (shards.length > MAX_SHARDS_SHOWN) list.push(`… +${shards.length - MAX_SHARDS_SHOWN}`)
   return `[${list.join(', ')}]`
+}
+
+const EVENT_KINDS = [
+  { kind: 'lost', label: 'Copy lost', color: 'danger', help: 'the copy on the removed node is gone' },
+  { kind: 'promoted', label: 'Replica promoted', color: 'primary', help: 'a replica becomes the new primary instantly' },
+  { kind: 'rebuilt', label: 'Replica rebuilt', color: 'success', help: 'a new replica is copied from the primary to another node' },
+  { kind: 'moved', label: 'Relocated (rebalance)', color: 'hollow', help: 'the balancer moves the shard to another node' }
+]
+const EVENT_INFO = {}
+EVENT_KINDS.forEach((k) => {
+  EVENT_INFO[k.kind] = k
+})
+const MAX_EVENT_ROWS = 60
+
+// one row per index / kind / copy type / route, with all shard numbers of that index
+function groupEvents(events) {
+  const map = {}
+  events.forEach((e) => {
+    const key = `${e.kind}|${e.index}|${e.primary}|${e.from || ''}|${e.to || ''}`
+    const g = map[key] || (map[key] = { key, kind: e.kind, index: e.index, primary: e.primary, from: e.from, to: e.to, shards: {}, bytes: 0 })
+    g.shards[e.shard] = (g.shards[e.shard] || 0) + 1
+    g.bytes += e.bytes || 0
+  })
+  const order = (k) => EVENT_KINDS.findIndex((x) => x.kind === k)
+  return Object.values(map)
+    .map((g) => ({
+      ...g,
+      shardList: Object.entries(g.shards)
+        .map(([s, c]) => [Number(s), c])
+        .sort((a, b) => a[0] - b[0]),
+      count: Object.keys(g.shards).length
+    }))
+    .sort((a, b) => order(a.kind) - order(b.kind) || a.index.localeCompare(b.index) || Number(b.primary) - Number(a.primary))
+}
+
+const PLACEMENT_PHASES = [
+  ['now', 'Now'],
+  ['loss', 'After node loss'],
+  ['allocation', 'After allocation'],
+  ['rebalance', 'After rebalance']
+]
+
+// the nodes that hold the primary and the replicas of one shard in every phase of the simulation
+function PlacementDetails({ index, shard, placement, offNames }) {
+  const node = (name, primary) => {
+    const off = offNames.has(name)
+    return (
+      <EuiBadge key={`${primary ? 'p' : 'r'}-${name}`} color={off ? 'danger' : primary ? 'primary' : 'hollow'} title={off ? 'removed node' : undefined}>
+        <span style={off ? { textDecoration: 'line-through' } : undefined}>{`${primary ? 'P' : 'R'} ${name}`}</span>
+      </EuiBadge>
+    )
+  }
+  return (
+    <div style={{ width: 460, maxWidth: '100%' }}>
+      <EuiPopoverTitle>
+        <span style={{ wordBreak: 'break-all' }}>{`${index} [${shard}]`}</span>
+      </EuiPopoverTitle>
+      {!placement ? (
+        <EuiText size="xs" color="subdued">
+          No placement data for this shard.
+        </EuiText>
+      ) : (
+        PLACEMENT_PHASES.map(([phase, label]) => {
+          const p = placement[phase]
+          if (!p) return null
+          const missing = p.missing > 0 ? p.missing : 0
+          return (
+            <EuiFlexGroup key={phase} gutterSize="s" alignItems="flexStart" responsive={false} style={{ marginBottom: 6 }}>
+              <EuiFlexItem grow={false} style={{ width: 130 }}>
+                <EuiText size="xs">
+                  <strong>{label}</strong>
+                </EuiText>
+              </EuiFlexItem>
+              <EuiFlexItem>
+                <EuiFlexGroup gutterSize="xs" wrap responsive={false}>
+                  {p.p ? (
+                    <EuiFlexItem grow={false}>{node(p.p, true)}</EuiFlexItem>
+                  ) : (
+                    <EuiFlexItem grow={false}>
+                      <EuiBadge color="danger">primary unassigned</EuiBadge>
+                    </EuiFlexItem>
+                  )}
+                  {p.r.map((name) => (
+                    <EuiFlexItem grow={false} key={name}>
+                      {node(name, false)}
+                    </EuiFlexItem>
+                  ))}
+                  {missing > 0 && (
+                    <EuiFlexItem grow={false}>
+                      <EuiBadge color="warning">{`${missing} replica${missing > 1 ? 's' : ''} unassigned`}</EuiBadge>
+                    </EuiFlexItem>
+                  )}
+                </EuiFlexGroup>
+              </EuiFlexItem>
+            </EuiFlexGroup>
+          )
+        })
+      )}
+      <EuiText size="xs" color="subdued">
+        P = primary, R = replica. Red crossed-out nodes are the removed ones.
+      </EuiText>
+    </div>
+  )
+}
+
+function ShardLink({ index, shard, label, placement, offNames }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <EuiPopover
+      isOpen={open}
+      closePopover={() => setOpen(false)}
+      anchorPosition="downLeft"
+      panelPaddingSize="s"
+      display="inlineBlock"
+      button={
+        <EuiLink onClick={() => setOpen(!open)} title="Show on which nodes this shard lives">
+          {label}
+        </EuiLink>
+      }
+    >
+      {open && <PlacementDetails index={index} shard={shard} placement={placement} offNames={offNames} />}
+    </EuiPopover>
+  )
+}
+
+// shard numbers of a table row: every number opens the placement of that shard
+function ShardsCell({ group, placements, offNames }) {
+  const [expanded, setExpanded] = useState(false)
+  const list = expanded ? group.shardList : group.shardList.slice(0, MAX_SHARDS_SHOWN)
+  const rest = group.shardList.length - MAX_SHARDS_SHOWN
+  return (
+    <span>
+      {'['}
+      {list.map(([s, c], i) => (
+        <React.Fragment key={s}>
+          {i > 0 && ', '}
+          <ShardLink
+            index={group.index}
+            shard={s}
+            label={!group.primary && c > 1 ? `${s}×${c}` : `${s}`}
+            placement={placements && placements[`${group.index}|${s}`]}
+            offNames={offNames}
+          />
+        </React.Fragment>
+      ))}
+      {rest > 0 && (
+        <>
+          {', '}
+          <EuiLink onClick={() => setExpanded(!expanded)}>{expanded ? 'show fewer' : `… +${rest}`}</EuiLink>
+        </>
+      )}
+      {']'}{' '}
+      <EuiBadge color={group.primary ? 'danger' : 'warning'}>{group.primary ? 'primary' : 'replica'}</EuiBadge>
+    </span>
+  )
+}
+
+// index filter: comma separated patterns, case-insensitive; `*` is a wildcard, plain text matches a part of the name
+function indexMatcher(text) {
+  const patterns = text
+    .split(',')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean)
+    .map((p) => {
+      if (!p.includes('*')) return (name) => name.includes(p)
+      const re = new RegExp(`^${p.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+      return (name) => re.test(name)
+    })
+  if (patterns.length === 0) return null
+  return (name) => {
+    const n = name.toLowerCase()
+    return patterns.some((m) => m(n))
+  }
+}
+
+function AffectedShards({ events, placements, offNames }) {
+  const [kind, setKind] = useState('all')
+  const [showAll, setShowAll] = useState(false)
+  const [indexFilter, setIndexFilter] = useState('')
+  const matcher = useMemo(() => indexMatcher(indexFilter), [indexFilter])
+  const byIndex = useMemo(() => (matcher ? events.filter((e) => matcher(e.index)) : events), [events, matcher])
+  const counts = useMemo(() => {
+    const c = {}
+    byIndex.forEach((e) => {
+      c[e.kind] = (c[e.kind] || 0) + 1
+    })
+    return c
+  }, [byIndex])
+  const rows = useMemo(() => groupEvents(kind === 'all' ? byIndex : byIndex.filter((e) => e.kind === kind)), [byIndex, kind])
+  const shown = showAll ? rows : rows.slice(0, MAX_EVENT_ROWS)
+
+  return (
+    <>
+      <EuiSpacer size="m" />
+      <EuiTitle size="xxs">
+        <h5>Shards affected (which index / shards move)</h5>
+      </EuiTitle>
+      <EuiSpacer size="xs" />
+      <EuiFieldSearch
+        compressed
+        fullWidth
+        placeholder="Filter by index (part of name, * wildcard, comma separated)"
+        value={indexFilter}
+        onChange={(e) => {
+          setIndexFilter(e.target.value)
+          setShowAll(false)
+        }}
+        isClearable
+        aria-label="Filter affected shards by index"
+      />
+      <EuiSpacer size="xs" />
+      <EuiFilterGroup>
+        <EuiFilterButton hasActiveFilters={kind === 'all'} isSelected={kind === 'all'} onClick={() => setKind('all')}>
+          All
+        </EuiFilterButton>
+        {EVENT_KINDS.map((k) => (
+          <EuiFilterButton
+            key={k.kind}
+            hasActiveFilters={kind === k.kind}
+            isSelected={kind === k.kind}
+            numFilters={counts[k.kind] || 0}
+            isDisabled={!counts[k.kind]}
+            onClick={() => setKind(k.kind)}
+          >
+            {k.label}
+          </EuiFilterButton>
+        ))}
+      </EuiFilterGroup>
+      <EuiSpacer size="xs" />
+      {rows.length === 0 ? (
+        <EuiText size="xs" color="subdued">
+          {matcher && events.length > 0 ? 'No affected shard matches the index filter.' : 'No shard is affected.'}
+        </EuiText>
+      ) : (
+        <>
+          <EuiBasicTable
+            tableCaption="Shards affected by the node removal"
+            items={shown}
+            itemId="key"
+            columns={[
+              {
+                name: 'What happens',
+                width: '210px',
+                render: (g) => {
+                  const info = EVENT_INFO[g.kind]
+                  return (
+                    <span>
+                      <EuiBadge color={info.color}>{info.label}</EuiBadge>
+                      <EuiText size="xs" color="subdued">
+                        {info.help}
+                      </EuiText>
+                    </span>
+                  )
+                }
+              },
+              {
+                name: 'Index',
+                render: (g) => <span style={{ wordBreak: 'break-all' }}>{g.index}</span>
+              },
+              {
+                name: 'Shards',
+                render: (g) => <ShardsCell group={g} placements={placements} offNames={offNames} />
+              },
+              {
+                name: 'Node',
+                render: (g) =>
+                  g.kind === 'lost' ? (
+                    <span>
+                      on <strong>{g.from}</strong>
+                    </span>
+                  ) : (
+                    <span>
+                      <strong>{g.from}</strong> → <strong>{g.to}</strong>
+                    </span>
+                  )
+              },
+              {
+                name: 'Data to copy',
+                render: (g) => (g.kind === 'rebuilt' || g.kind === 'moved' ? formatBytes(g.bytes) : '-')
+              }
+            ]}
+          />
+          {rows.length > MAX_EVENT_ROWS && (
+            <EuiButtonEmpty size="xs" onClick={() => setShowAll(!showAll)}>
+              {showAll ? 'Show fewer' : `Show all ${rows.length} rows`}
+            </EuiButtonEmpty>
+          )}
+        </>
+      )}
+    </>
+  )
 }
 
 function UnassignedGroup({ group }) {
@@ -642,6 +937,12 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
               { field: 'recovery', name: 'After allocation' },
               { field: 'rebalance', name: 'After rebalance' }
             ]}
+          />
+
+          <AffectedShards
+            events={result.events}
+            placements={result.placements}
+            offNames={new Set(result.offNodes.map((n) => n.name))}
           />
 
           {result.unassigned.length > 0 && (
