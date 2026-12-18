@@ -1302,6 +1302,7 @@ function ShardMap({ cluster, name }) {
   const [shards, setShards] = useState(null)
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [view, setView] = useState('matrix') // matrix | cards
 
   useEffect(() => {
     let cancelled = false
@@ -1369,8 +1370,158 @@ function ShardMap({ cluster, name }) {
     </span>
   )
 
+  const shardNumbers = [...new Set(shards.map((s) => s.shard))].sort((a, b) => a - b)
+  const nodeNames = byNode.map(([n]) => n)
+  const toggleShard = (n) => setSelected((cur) => (cur === n ? null : n))
+
+  const matrix = (
+    <div style={{ overflowX: 'auto' }}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: `72px repeat(${nodeNames.length}, minmax(96px, 1fr))`,
+          alignItems: 'center',
+          rowGap: 4,
+          minWidth: 72 + nodeNames.length * 96
+        }}
+      >
+        <div />
+        {byNode.map(([node, list]) => {
+          const isUnassigned = node === UNASSIGNED_NODE
+          const hit = nodesWithCopies.has(node)
+          return (
+            <div
+              key={node}
+              title={`${node}: ${list.length} shard${list.length === 1 ? '' : 's'}`}
+              style={{
+                textAlign: 'center',
+                padding: '4px 6px',
+                fontSize: 12,
+                fontWeight: 600,
+                wordBreak: 'break-all',
+                color: isUnassigned ? SHARD_UNASSIGNED_COLOR : undefined,
+                borderBottom: `2px solid ${hit ? SHARD_PRIMARY_COLOR : '#8884'}`,
+                opacity: selected != null && !hit ? 0.35 : 1,
+                transition: 'opacity 0.2s, border-color 0.2s'
+              }}
+            >
+              {node}
+              <div style={{ fontSize: 10, fontWeight: 400, opacity: 0.7 }}>{list.length} shards</div>
+            </div>
+          )
+        })}
+        {shardNumbers.map((n) => {
+          const isSel = selected === n
+          const dim = selected != null && !isSel
+          const rowBg = isSel ? `${SHARD_PRIMARY_COLOR}1A` : 'transparent'
+          return (
+            <React.Fragment key={n}>
+              <div
+                style={{
+                  padding: '3px 6px',
+                  borderRadius: '8px 0 0 8px',
+                  background: rowBg,
+                  opacity: dim ? 0.15 : 1,
+                  transition: 'opacity 0.2s, background 0.2s'
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleShard(n)}
+                  title={`Shard ${n}`}
+                  style={{
+                    width: '100%',
+                    height: 28,
+                    borderRadius: 14,
+                    cursor: 'pointer',
+                    font: 'inherit',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: isSel ? '#fff' : 'inherit',
+                    background: isSel ? SHARD_PRIMARY_COLOR : '#8882',
+                    border: `1px solid ${isSel ? SHARD_PRIMARY_COLOR : '#8886'}`
+                  }}
+                >
+                  {n}
+                </button>
+              </div>
+              {nodeNames.map((node, ci) => {
+                const cell = shards.filter((s) => s.shard === n && (s.node || UNASSIGNED_NODE) === node)
+                const last = ci === nodeNames.length - 1
+                return (
+                  <div
+                    key={node}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'center',
+                      gap: 4,
+                      padding: '3px 0',
+                      background: rowBg,
+                      borderRadius: last ? '0 8px 8px 0' : 0,
+                      opacity: dim ? 0.15 : 1,
+                      transition: 'opacity 0.2s, background 0.2s'
+                    }}
+                  >
+                    {cell.length === 0 ? (
+                      <span style={{ width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.25 }}>
+                        ·
+                      </span>
+                    ) : (
+                      cell.map((s) => {
+                        const isPrimary = s.prirep === 'p'
+                        const color = s.node ? (isPrimary ? SHARD_PRIMARY_COLOR : SHARD_REPLICA_COLOR) : SHARD_UNASSIGNED_COLOR
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => toggleShard(n)}
+                            title={`shard ${s.shard} · ${isPrimary ? 'primary' : 'replica'} · ${s.state}${
+                              s.size != null ? ` · ${formatBytes(s.size)}` : ''
+                            }`}
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: '50%',
+                              cursor: 'pointer',
+                              font: 'inherit',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              color: isPrimary ? '#fff' : color,
+                              background: isPrimary ? color : `${color}26`,
+                              border: `2px ${s.state === 'STARTED' ? 'solid' : 'dashed'} ${color}`,
+                              boxShadow: isSel ? `0 0 0 3px ${color}55, 0 2px 8px ${color}88` : 'none',
+                              transition: 'box-shadow 0.2s'
+                            }}
+                          >
+                            {isPrimary ? 'P' : 'R'}
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                )
+              })}
+            </React.Fragment>
+          )
+        })}
+      </div>
+    </div>
+  )
+
   return (
     <div>
+      <EuiButtonGroup
+        legend="Shard info view"
+        buttonSize="compressed"
+        idSelected={view}
+        onChange={(id) => setView(id)}
+        options={[
+          { id: 'matrix', label: 'Matrix', iconType: 'table' },
+          { id: 'cards', label: 'Cards', iconType: 'grid' }
+        ]}
+      />
+      <EuiSpacer size="s" />
       <EuiText size="xs" color="subdued">
         {legend(SHARD_PRIMARY_COLOR, 'primary', true)}
         {legend(SHARD_REPLICA_COLOR, 'replica', false)}
@@ -1385,6 +1536,9 @@ function ShardMap({ cluster, name }) {
         </span>
       </EuiText>
       <EuiSpacer size="s" />
+      {view === 'matrix' ? (
+        matrix
+      ) : (
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
         {byNode.map(([node, list]) => {
           const isUnassigned = node === UNASSIGNED_NODE
@@ -1424,6 +1578,7 @@ function ShardMap({ cluster, name }) {
           )
         })}
       </div>
+      )}
     </div>
   )
 }
