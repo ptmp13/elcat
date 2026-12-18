@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { EuiCodeBlock, EuiConfirmModal, EuiGlobalToastList } from '@elastic/eui'
+import { EuiConfirmModal, EuiFormRow, EuiGlobalToastList, EuiTextArea } from '@elastic/eui'
 
 const SETTINGS_PATH = '_cluster/settings'
 
@@ -47,15 +47,28 @@ const KINDS = {
 // lock / unlock flow for the Allocation and Rebalance badges in the top row: confirm modal, PUT call and result toasts
 export function useShardAllocation(cluster, refreshRouting) {
   const [pending, setPending] = useState(null) // { kind: 'allocation' | 'rebalance', action: 'lock' | 'unlock' }
+  const [text, setText] = useState('') // editable request body
   const [applying, setApplying] = useState(false)
   const [toasts, setToasts] = useState([])
 
   const addToast = (color, title, text) =>
     setToasts((t) => [...t, { id: `${Date.now()}-${t.length}`, color, title, text }])
 
+  let parseError = null
+  let parsed = null
+  if (pending) {
+    try {
+      parsed = JSON.parse(text)
+    } catch (e) {
+      parseError = e.message
+    }
+  }
+
   const applyChange = async () => {
+    if (parseError) return
     const { kind, action } = pending
-    const { noun, [action]: settings } = KINDS[kind]
+    const { noun } = KINDS[kind]
+    const settings = parsed
     const verb = action === 'lock' ? 'locked' : 'unlocked'
     setApplying(true)
     try {
@@ -80,16 +93,30 @@ export function useShardAllocation(cluster, refreshRouting) {
           onCancel={() => setPending(null)}
           onConfirm={applyChange}
           cancelButtonText="Cancel"
-          confirmButtonText={locking ? 'Lock' : 'Unlock'}
+          confirmButtonText={locking ? 'Apply' : 'Apply'}
           buttonColor={locking ? 'warning' : 'success'}
           isLoading={applying}
+          confirmButtonDisabled={!!parseError}
         >
           <p>
             <code>PUT {SETTINGS_PATH}</code> on {cluster.name} ({cluster.address}) with:
           </p>
-          <EuiCodeBlock language="json" fontSize="s" isCopyable>
-            {JSON.stringify(KINDS[pending.kind][pending.action], null, 2)}
-          </EuiCodeBlock>
+          <EuiFormRow
+            label="Request body (editable)"
+            fullWidth
+            isInvalid={!!parseError}
+            error={parseError ? `Invalid JSON: ${parseError}` : undefined}
+          >
+            <EuiTextArea
+              fullWidth
+              rows={14}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              isInvalid={!!parseError}
+              spellCheck={false}
+              style={{ fontFamily: 'monospace', fontSize: 12 }}
+            />
+          </EuiFormRow>
         </EuiConfirmModal>
       )}
       <EuiGlobalToastList
@@ -100,5 +127,10 @@ export function useShardAllocation(cluster, refreshRouting) {
     </>
   )
 
-  return { request: (kind, action) => setPending({ kind, action }), dialogs }
+  const request = (kind, action) => {
+    setText(JSON.stringify(KINDS[kind][action], null, 2))
+    setPending({ kind, action })
+  }
+
+  return { request, dialogs }
 }
