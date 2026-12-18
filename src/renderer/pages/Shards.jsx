@@ -2,11 +2,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   EuiBadge,
   EuiButton,
+  EuiButtonEmpty,
   EuiCallOut,
+  EuiCodeBlock,
+  EuiConfirmModal,
   EuiFlexGroup,
   EuiFlexItem,
+  EuiFormRow,
+  EuiGlobalToastList,
   EuiInMemoryTable,
   EuiPageTemplate,
+  EuiSelect,
   EuiSpacer,
   EuiSwitch,
   EuiTitle
@@ -16,7 +22,33 @@ import { useColumnsPicker } from '../ColumnsPicker'
 const REFRESH_INTERVAL_MS = 5000
 const ROUTING_TABLE_PATH = '_cluster/state/routing_table'
 const NODES_PATH = '_nodes?filter_path=nodes.*.name,nodes.*.ip,nodes.*.roles'
+const SHARD_SIZES_PATH = '_cat/shards?format=json&bytes=b&h=index,shard,prirep,id,store'
+const REROUTE_PATH = '_cluster/reroute'
 const UNASSIGNED = '(unassigned)'
+
+function formatBytes(bytes) {
+  if (bytes == null || Number.isNaN(bytes)) return '-'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  let value = Math.abs(bytes)
+  let i = 0
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024
+    i += 1
+  }
+  const text = i === 0 ? String(Math.round(value)) : value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)
+  return `${bytes < 0 ? '-' : ''}${text} ${units[i]}`
+}
+
+// _cat/shards?format=json&bytes=b&h=index,shard,prirep,id,store -> { '<index>/<shard>/<p|r>/<nodeId>': bytes }
+function shardSizes(response) {
+  const map = {}
+  ;(Array.isArray(response) ? response : []).forEach((s) => {
+    if (s.store == null || s.store === '' || !s.id) return
+    const bytes = Number(s.store)
+    if (!Number.isNaN(bytes)) map[`${s.index}/${s.shard}/${s.prirep}/${s.id}`] = bytes
+  })
+  return map
+}
 
 // _nodes?filter_path=... -> { nodes: { <nodeId>: { name, ip, roles } } }
 function nodesById(response) {
@@ -29,7 +61,7 @@ function nodesById(response) {
 
 // _cluster/state/routing_table -> { routing_table: { indices: { <index>: { shards: { <n>: [shard] } } } } }
 // Node ids are replaced with node names.
-function flattenRoutingTable(response, nodes) {
+function flattenRoutingTable(response, nodes, sizes = {}) {
   const nodeName = (id) => (id ? (nodes[id] ? nodes[id].name : id) : '')
   const rows = []
   const indices = (response && response.routing_table && response.routing_table.indices) || {}
@@ -44,6 +76,7 @@ function flattenRoutingTable(response, nodes) {
           prirep: s.primary ? 'p' : 'r',
           state: s.state,
           node: nodeName(s.node),
+          size: sizes[`${s.index || indexName}/${s.shard}/${s.primary ? 'p' : 'r'}/${s.node}`],
           relocatingNode: nodeName(s.relocating_node),
           unassignedReason: info.reason || '',
           unassignedDetails: info.details || ''
@@ -125,6 +158,7 @@ const shardColumns = [
     width: '140px',
     render: (v) => <EuiBadge color={STATE_COLORS[v] || 'default'}>{v}</EuiBadge>
   },
+  { field: 'size', name: 'Size', sortable: true, dataType: 'number', width: '110px', render: formatBytes },
   { field: 'node', name: 'Node', sortable: true },
   { field: 'relocatingNode', name: 'Relocating to', sortable: true },
   {
@@ -135,7 +169,22 @@ const shardColumns = [
   }
 ]
 
+// Data nodes first choice for a shard move; falls back to all nodes when no role information is available.
+function moveTargets(nodes, row) {
+  const all = Object.values(nodes).filter((n) => n.name !== row.node)
+  const data = all.filter((n) => n.roles.some((r) => r === 'data' || r.startsWith('data_')))
+  return (data.length ? data : all).map((n) => n.name).sort()
+}
+
+const moveBody = (row, toNode) => ({
+  commands: [{ move: { index: row.index, shard: row.shard, from_node: row.node, to_node: toNode } }]
+})
+
 export default function Shards({ cluster }) {
+  const [moving, setMoving] = useState(null) // the shard row to move
+  const [toNode, setToNode] = useState('')
+  const [applying, setApplying] = useState(false)
+  const [toasts, setToasts] = useState([])
   const [rows, setRows] = useState([])
   const [nodes, setNodes] = useState({})
   const [loading, setLoading] = useState(true)
@@ -143,18 +192,44 @@ export default function Shards({ cluster }) {
   const [autoRefresh, setAutoRefresh] = useState(false)
   const [onlyNoReplica, setOnlyNoReplica] = useState(false)
   const nodeCols = useColumnsPicker('elcat.shards.nodeColumns', nodeColumns, ['node'])
-  const shardCols = useColumnsPicker('elcat.shards.columns', shardColumns, ['index'])
+  const columnsWithActions = useMemo(
+    () => [
+      ...shardColumns,
+      {
+        name: 'Actions',
+        width: '90px',
+        render: (row) =>
+          row.state === 'STARTED' && row.node ? (
+            <EuiButtonEmpty
+              size="xs"
+              iconType="merge"
+              data-test-subj="moveShardButton"
+              aria-label={`Move shard ${row.shard} of ${row.index} to another node`}
+              onClick={() => {
+                setMoving(row)
+                setToNode(moveTargets(nodes, row)[0] || '')
+              }}
+            >
+              Move
+            </EuiButtonEmpty>
+          ) : null
+      }
+    ],
+    [nodes]
+  )
+  const shardCols = useColumnsPicker('elcat.shards.columns', columnsWithActions, ['index'])
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [routing, nodesRes] = await Promise.all([
+      const [routing, nodesRes, sizesRes] = await Promise.all([
         window.elcat.get(cluster.name, ROUTING_TABLE_PATH),
-        window.elcat.get(cluster.name, NODES_PATH)
+        window.elcat.get(cluster.name, NODES_PATH),
+        window.elcat.get(cluster.name, SHARD_SIZES_PATH).catch(() => null)
       ])
       const byId = nodesById(nodesRes)
       setNodes(byId)
-      setRows(flattenRoutingTable(routing, byId))
+      setRows(flattenRoutingTable(routing, byId, shardSizes(sizesRes)))
       setError(null)
     } catch (e) {
       setError(e.message)
@@ -172,6 +247,34 @@ export default function Shards({ cluster }) {
     const timer = setInterval(load, REFRESH_INTERVAL_MS)
     return () => clearInterval(timer)
   }, [autoRefresh, load])
+
+  const moveShard = async () => {
+    const body = moveBody(moving, toNode)
+    setApplying(true)
+    try {
+      await window.elcat.post(cluster.name, REROUTE_PATH, body)
+      setToasts((t) => [
+        ...t,
+        {
+          id: `${Date.now()}-${t.length}`,
+          color: 'success',
+          title: 'Shard move scheduled',
+          text: `${moving.index} [${moving.shard}]: ${moving.node} → ${toNode}`
+        }
+      ])
+    } catch (e) {
+      setToasts((t) => [
+        ...t,
+        { id: `${Date.now()}-${t.length}`, color: 'danger', title: 'Failed to move shard', text: e.message }
+      ])
+    } finally {
+      setApplying(false)
+      setMoving(null)
+      load()
+    }
+  }
+
+  const targets = moving ? moveTargets(nodes, moving) : []
 
   const nodeStats = useMemo(() => countByNode(rows, nodes), [rows, nodes])
   const noReplicaRows = useMemo(() => primariesWithoutReplica(rows), [rows])
@@ -212,7 +315,7 @@ export default function Shards({ cluster }) {
     <>
       <EuiPageTemplate.Header
         pageTitle="Shards"
-        description={`GET ${ROUTING_TABLE_PATH} + GET ${NODES_PATH} · ${cluster.name} (${cluster.address})`}
+        description={`GET ${ROUTING_TABLE_PATH} + GET ${NODES_PATH} + GET ${SHARD_SIZES_PATH} · ${cluster.name} (${cluster.address})`}
         rightSideItems={[
           <EuiButton key="refresh" iconType="refresh" onClick={load} isLoading={loading}>
             Refresh
@@ -283,6 +386,40 @@ export default function Shards({ cluster }) {
           message={loading ? 'Loading shards…' : onlyNoReplica ? 'All primary shards have replicas' : 'No shards found'}
         />
       </EuiPageTemplate.Section>
+      {moving && (
+        <EuiConfirmModal
+          title={`Move shard ${moving.shard} of ${moving.index}?`}
+          onCancel={() => setMoving(null)}
+          onConfirm={moveShard}
+          cancelButtonText="Cancel"
+          confirmButtonText="Move"
+          buttonColor="warning"
+          isLoading={applying}
+          confirmButtonDisabled={!toNode}
+        >
+          <EuiFormRow label="Target node" fullWidth>
+            <EuiSelect
+              fullWidth
+              options={targets.map((n) => ({ value: n, text: n }))}
+              value={toNode}
+              onChange={(e) => setToNode(e.target.value)}
+              hasNoInitialSelection={!toNode}
+            />
+          </EuiFormRow>
+          <EuiSpacer size="s" />
+          <p>
+            <code>POST {REROUTE_PATH}</code> on {cluster.name} ({cluster.address}) with:
+          </p>
+          <EuiCodeBlock language="json" fontSize="s" isCopyable>
+            {JSON.stringify(moveBody(moving, toNode), null, 2)}
+          </EuiCodeBlock>
+        </EuiConfirmModal>
+      )}
+      <EuiGlobalToastList
+        toasts={toasts}
+        dismissToast={(toast) => setToasts((t) => t.filter((x) => x.id !== toast.id))}
+        toastLifeTimeMs={6000}
+      />
     </>
   )
 }

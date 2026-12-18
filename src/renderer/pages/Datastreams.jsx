@@ -18,6 +18,7 @@ import {
   EuiHealth,
   EuiHorizontalRule,
   EuiIcon,
+  EuiInputPopover,
   EuiLoadingSpinner,
   EuiModal,
   EuiModalBody,
@@ -27,6 +28,7 @@ import {
   EuiPageTemplate,
   EuiPanel,
   EuiSelect,
+  EuiSelectable,
   EuiSpacer,
   EuiStat,
   EuiSwitch,
@@ -324,6 +326,149 @@ function SlowLogModal({ cluster, target, isDataStream, onClose, onDone }) {
   )
 }
 
+// Modal to switch the ILM policy of a data stream: PUT <data-stream>/_settings { index.lifecycle.name }
+function IlmPolicyModal({ cluster, target, current, onClose, onDone }) {
+  const [policies, setPolicies] = useState(null)
+  const [loadError, setLoadError] = useState(null)
+  const [selected, setSelected] = useState('')
+  const [listOpen, setListOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+    window.elcat
+      .get(cluster, '_ilm/policy?filter_path=*.version')
+      .then((res) => {
+        if (cancelled) return
+        const names = Object.keys(res || {}).sort()
+        setPolicies(names)
+        setSelected(names.includes(current) ? current : names[0] || '')
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(errorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, current])
+
+  const apply = async () => {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await window.elcat.put(cluster, `${enc(target)}/_settings`, { index: { lifecycle: { name: selected } } })
+      onDone({ color: 'success', text: `ILM policy of ${target} changed to ${selected}` })
+    } catch (e) {
+      setSaveError(errorMessage(e))
+      setSaving(false)
+    }
+  }
+
+  return (
+    <EuiModal onClose={onClose} style={{ width: 560, maxWidth: '95vw' }}>
+      <EuiModalHeader>
+        <EuiModalHeaderTitle>ILM policy: {target}</EuiModalHeaderTitle>
+      </EuiModalHeader>
+      <EuiModalBody>
+        <EuiText size="s" color="subdued">
+          <p>
+            Applies to all current backing indices of the data stream. Current policy: {current || '-'}.
+          </p>
+        </EuiText>
+        <EuiSpacer size="m" />
+        {loadError && (
+          <EuiCallOut title="Could not load ILM policies" color="danger" iconType="warning" size="s">
+            <p>{loadError}</p>
+          </EuiCallOut>
+        )}
+        {!policies && !loadError && <EuiLoadingSpinner />}
+        {policies && (
+          <>
+            <EuiFormRow label="New ILM policy" fullWidth>
+              <EuiInputPopover
+                fullWidth
+                panelPaddingSize="none"
+                isOpen={listOpen}
+                closePopover={() => setListOpen(false)}
+                input={
+                  <EuiFieldText
+                    fullWidth
+                    readOnly
+                    icon="arrowDown"
+                    aria-label="Selected ILM policy"
+                    placeholder="Select ILM policy"
+                    value={selected}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setListOpen(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                        e.preventDefault()
+                        setListOpen(true)
+                      }
+                    }}
+                  />
+                }
+              >
+                <EuiSelectable
+                  searchable
+                  singleSelection="always"
+                  aria-label="ILM policies"
+                  searchProps={{ compressed: true, placeholder: 'Filter policies', autoFocus: true }}
+                  height={240}
+                  options={policies.map((p) => ({
+                    label: p,
+                    key: p,
+                    checked: p === selected ? 'on' : undefined,
+                    append: p === current ? <EuiBadge>current</EuiBadge> : undefined
+                  }))}
+                  onChange={(opts) => {
+                    const on = opts.find((o) => o.checked === 'on')
+                    if (on) {
+                      setSelected(on.label)
+                      setListOpen(false)
+                    }
+                  }}
+                >
+                  {(list, search) => (
+                    <>
+                      {search}
+                      {list}
+                    </>
+                  )}
+                </EuiSelectable>
+              </EuiInputPopover>
+            </EuiFormRow>
+            <EuiSpacer size="m" />
+            <EuiText size="xs" color="subdued">
+              Request that will be sent
+            </EuiText>
+            <EuiCodeBlock language="json" fontSize="s" paddingSize="m" isCopyable>
+              {`PUT ${target}/_settings\n${JSON.stringify({ index: { lifecycle: { name: selected || '<policy>' } } }, null, 2)}`}
+            </EuiCodeBlock>
+          </>
+        )}
+        {saveError && (
+          <>
+            <EuiSpacer size="s" />
+            <EuiCallOut title="Request failed" color="danger" iconType="warning" size="s">
+              <p>{saveError}</p>
+            </EuiCallOut>
+          </>
+        )}
+      </EuiModalBody>
+      <EuiModalFooter>
+        <EuiButton onClick={onClose} isDisabled={saving}>
+          Cancel
+        </EuiButton>
+        <EuiButton fill onClick={apply} isLoading={saving} isDisabled={!selected}>
+          Apply
+        </EuiButton>
+      </EuiModalFooter>
+    </EuiModal>
+  )
+}
+
 // Approval dialog for destructive requests; stays open and shows the error if the request fails
 function ConfirmDelete({ title, children, confirmText, onConfirm, onClose }) {
   const [busy, setBusy] = useState(false)
@@ -379,6 +524,17 @@ function ActionDialog({ cluster, dialog, onClose, onDone }) {
         cluster={cluster}
         target={dialog.name}
         isDataStream={dialog.isDataStream}
+        onClose={onClose}
+        onDone={onDone}
+      />
+    )
+  }
+  if (dialog.type === 'ilm') {
+    return (
+      <IlmPolicyModal
+        cluster={cluster}
+        target={dialog.name}
+        current={dialog.current}
         onClose={onClose}
         onDone={onDone}
       />
@@ -1301,7 +1457,7 @@ export default function Datastreams({ cluster }) {
     },
     {
       name: 'Actions',
-      width: '130px',
+      width: '170px',
       render: (row) => (
         <EuiFlexGroup gutterSize="none" responsive={false}>
           <EuiFlexItem grow={false}>
@@ -1316,6 +1472,13 @@ export default function Datastreams({ cluster }) {
               label="Slow log settings"
               icon="clock"
               onClick={() => onAction({ type: 'slowlog', name: row.name, isDataStream: true })}
+            />
+          </EuiFlexItem>
+          <EuiFlexItem grow={false}>
+            <ActionButton
+              label="Change ILM policy"
+              icon="indexSettings"
+              onClick={() => onAction({ type: 'ilm', name: row.name, current: row.ilm === 'DSL' ? '' : row.ilm })}
             />
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
