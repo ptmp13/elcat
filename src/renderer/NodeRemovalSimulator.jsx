@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   EuiBadge,
   EuiBasicTable,
@@ -168,20 +168,26 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
     }
   }, [cluster.name])
 
+  // the cluster state is read right away so the current situation is shown by default
+  useEffect(() => {
+    setData(null)
+    setOff([])
+    load()
+  }, [load])
+
   const toggle = (id) => {
-    if (!data && !loading) load()
     setOff((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id]))
   }
 
   const offIds = useMemo(() => off.filter((id) => nodes.some((n) => n.id === id)), [off, nodes])
 
   const result = useMemo(() => {
-    if (!data || offIds.length === 0) return null
+    if (!data || nodes.length === 0) return null
     return simulate({ model: data.model, nodes, offIds, clusterSettings: data.settings, enable, rebalance })
   }, [data, nodes, offIds, enable, rebalance])
 
   const comparison = useMemo(() => {
-    if (!data || offIds.length === 0) return []
+    if (!data || nodes.length === 0) return []
     return ENABLE_VALUES.map((value) => {
       const r = simulate({ model: data.model, nodes, offIds, clusterSettings: data.settings, enable: value, skipRebalance: true })
       return { value, r }
@@ -198,7 +204,8 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
             <h4>Check remove node</h4>
           </EuiTitle>
           <EuiText size="xs" color="subdued">
-            Switch nodes Off to simulate them disappearing. Nothing is changed in the cluster.
+            Shows the current state by default. Switch nodes Off to simulate them disappearing. Nothing is changed in the
+            cluster.
           </EuiText>
         </EuiFlexItem>
         {loadedAt && (
@@ -262,8 +269,8 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
         <>
           <EuiSpacer size="s" />
           <EuiText size="s" color="subdued">
-            Select one or more nodes. The routing table and allocation settings are read once when you do (reload with the
-            refresh button).
+            All nodes are On, so this is the current state. Switch a node Off to see what would happen. The routing table
+            and allocation settings are read once (reload with the refresh button).
           </EuiText>
         </>
       )}
@@ -306,7 +313,7 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
             </EuiFlexItem>
           </EuiFlexGroup>
 
-          {!result.quorum.ok && (
+          {offIds.length > 0 && !result.quorum.ok && (
             <>
               <EuiSpacer size="s" />
               <EuiCallOut title="Master quorum is lost" color="danger" iconType="warning" size="s">
@@ -318,7 +325,7 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
               </EuiCallOut>
             </>
           )}
-          {result.quorum.ok && result.masterRemoved && (
+          {offIds.length > 0 && result.quorum.ok && result.masterRemoved && (
             <>
               <EuiSpacer size="s" />
               <EuiCallOut title="The current master is removed" color="warning" iconType="starFilled" size="s">
@@ -329,7 +336,7 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
               </EuiCallOut>
             </>
           )}
-          {result.dataNodesLeft === 0 && (
+          {offIds.length > 0 && result.dataNodesLeft === 0 && (
             <>
               <EuiSpacer size="s" />
               <EuiCallOut title="No data nodes left" color="danger" iconType="warning" size="s">
@@ -485,7 +492,7 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
             </>
           )}
 
-          {result.returning.red > 0 && (
+          {offIds.length > 0 && result.returning.red > 0 && (
             <>
               <EuiSpacer size="m" />
               <EuiCallOut
