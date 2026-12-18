@@ -131,6 +131,11 @@ function flattenDiscovery(response, previous, masterId) {
       memPercent: os.mem && os.mem.used_percent,
       diskTotal: fs.total_in_bytes,
       diskAvailable: fs.available_in_bytes,
+      diskUsed: fs.total_in_bytes != null && fs.available_in_bytes != null ? fs.total_in_bytes - fs.available_in_bytes : null,
+      diskPercent:
+        fs.total_in_bytes > 0 && fs.available_in_bytes != null
+          ? Math.round(((fs.total_in_bytes - fs.available_in_bytes) / fs.total_in_bytes) * 100)
+          : null,
       docs: idx.docs && idx.docs.count,
       storeSize: idx.store && idx.store.size_in_bytes,
       openFiles: proc.open_file_descriptors,
@@ -416,6 +421,8 @@ const SERIALIZED_BYTES_SERIES = [
   { field: 'serDiffBytes', label: 'diffs', color: '#6092C0' }
 ]
 
+const diskColor = (p) => (p >= 90 ? 'danger' : p >= 80 ? 'warning' : 'success')
+
 // the table only shows the main info; everything else is in the expanded row (see NodeDetails)
 const columns = [
   {
@@ -454,6 +461,25 @@ const columns = [
   { field: 'host', name: 'Host', sortable: true },
   { field: 'uptime', name: 'JVM uptime', sortable: true, dataType: 'number', render: formatMillis },
   { field: 'load1m', name: 'Load 1m', sortable: true, dataType: 'number', render: formatLoad },
+  {
+    field: 'diskPercent',
+    name: 'Disk used',
+    sortable: true,
+    dataType: 'number',
+    render: (percent, row) =>
+      percent == null ? (
+        '-'
+      ) : (
+        <div style={{ minWidth: 140 }}>
+          <div>
+            {formatBytes(row.diskUsed)} ({percent}%)
+          </div>
+          <EuiProgress value={percent} max={100} size="s" color={diskColor(percent)} aria-label={`Disk used ${percent}%`} />
+        </div>
+      )
+  },
+  { field: 'diskAvailable', name: 'Disk available', sortable: true, dataType: 'number', render: formatBytes },
+  { field: 'diskTotal', name: 'Disk total', sortable: true, dataType: 'number', render: formatBytes },
   { field: 'shards', name: 'Total shards', sortable: true, dataType: 'number', render: formatNumber }
 ]
 

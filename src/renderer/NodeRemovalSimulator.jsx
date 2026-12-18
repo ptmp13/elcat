@@ -346,13 +346,19 @@ function PlacementDetails({ index, shard, placement, offNames, onExplain }) {
 }
 
 // what the allocation deciders say about one node (names and wording follow _cluster/allocation/explain)
-function nodeDecision(code, u) {
+function nodeDecision(code, u, node) {
+  const l = u.limits
+  const s = node && node.shards
+  const limitDetail =
+    l && s
+      ? ` Cluster limit ${limitText(l.cluster)}: ${s.afterAllocation} shards on the node. Index limit ${limitText(l.index)}: ${s.indexAfter} shards of this index on the node.`
+      : ''
   const map = {
     same_shard: ['same_shard', `A copy of this shard is already on this node (copies: ${(u.holders || []).join(', ') || '-'}). Two copies of a shard cannot share a node.`],
     filter: ['filter', 'The node does not match the include / exclude / require allocation filters of the cluster or of the index.'],
     tier: ['data_tier', 'The node does not have the data tier that the index prefers (index.routing.allocation.include._tier_preference).'],
     awareness: ['awareness', 'The node has no value for the awareness attribute, or one more copy here would break the even spread across attribute values (zones / racks).'],
-    limit: ['shard_limit', 'The node already holds the maximum number of shards (total_shards_per_node).'],
+    limit: ['shard_limit', `The node already holds the maximum number of shards (total_shards_per_node).${limitDetail}`],
     disk: ['disk_threshold', 'The node is above the low disk watermark, or the shard does not fit below the high watermark.'],
     enable: ['enable', `Replica allocation is switched off (allocation.enable = ${u.enable}).`]
   }
@@ -365,9 +371,92 @@ const NODE_DECISION_COLUMNS = [
   { field: 'explanation', name: 'Explanation', render: (v) => <span style={{ wordBreak: 'break-word' }}>{v}</span> }
 ]
 
+const limitText = (v) => (v > 0 ? String(v) : 'not set')
+
+// total_shards_per_node: the current limits, the shards on every node and the limit that would let the copy fit
+function ShardLimits({ u }) {
+  const l = u.limits
+  const nodes = u.nodes || []
+  const clusterSet = l.cluster > 0
+  const indexSet = l.index > 0
+  const rows = nodes.map((n) => ({
+    name: n.name,
+    now: n.shards.now,
+    afterLoss: n.shards.afterLoss,
+    afterAllocation: n.shards.afterAllocation,
+    indexNow: n.shards.indexNow,
+    indexAfter: n.shards.indexAfter,
+    full:
+      (clusterSet && n.shards.afterAllocation >= l.cluster) || (indexSet && n.shards.indexAfter >= l.index)
+  }))
+  const cell = (v, limit) => (
+    <EuiBadge color={limit > 0 && v >= limit ? 'danger' : 'hollow'}>{limit > 0 ? `${v} / ${limit}` : String(v)}</EuiBadge>
+  )
+  const columns = [
+    { field: 'name', name: 'Node', render: (v, r) => (r.full ? <strong>{v}</strong> : v) },
+    { field: 'now', name: 'Shards now', render: (v) => cell(v, l.cluster) },
+    { field: 'afterLoss', name: 'After node loss', render: (v) => cell(v, l.cluster) },
+    { field: 'afterAllocation', name: 'After allocation', render: (v) => cell(v, l.cluster) },
+    { field: 'indexNow', name: 'This index now', render: (v) => cell(v, l.index) },
+    { field: 'indexAfter', name: 'This index after', render: (v) => cell(v, l.index) },
+    { field: 'full', name: 'Full', width: '60px', render: (v) => (v ? <EuiBadge color="danger">full</EuiBadge> : '') }
+  ]
+  const fixes = []
+  if (clusterSet && l.cluster < l.clusterNeeded) {
+    fixes.push(`cluster.routing.allocation.total_shards_per_node: ${l.cluster} -> at least ${l.clusterNeeded}`)
+  }
+  if (indexSet && l.index < l.indexNeeded) {
+    fixes.push(`index.routing.allocation.total_shards_per_node of ${u.index}: ${l.index} -> at least ${l.indexNeeded}`)
+  }
+  return (
+    <>
+      <EuiSpacer size="m" />
+      <EuiTitle size="xs">
+        <h4>Shard limits (total_shards_per_node)</h4>
+      </EuiTitle>
+      <EuiSpacer size="s" />
+      <EuiDescriptionList
+        type="column"
+        compressed
+        columnWidths={[1, 3]}
+        listItems={[
+          {
+            title: 'Cluster limit (now)',
+            description: `${limitText(l.cluster)}${clusterSet ? ' shards per node' : ''}`
+          },
+          { title: 'Index limit (now)', description: `${limitText(l.index)}${indexSet ? ` shards of ${u.index} per node` : ''}` },
+          {
+            title: 'Needed to fit',
+            description: `${l.totalCopies} shard copies on ${l.dataNodes} data node${l.dataNodes === 1 ? '' : 's'} = at least ${l.clusterNeeded} per node (this index: ${l.indexCopies} copies = at least ${l.indexNeeded} per node)`
+          }
+        ]}
+      />
+      <EuiSpacer size="s" />
+      <EuiBasicTable tableCaption="Shards per node" items={rows} columns={columns} />
+      <EuiSpacer size="xs" />
+      <EuiText size="xs" color="subdued">
+        <p>
+          Numbers are shard copies on the node, shown as count / limit; red = the limit is reached. The limits are the ones
+          set now. After the node loss the same limits apply to fewer nodes. The needed value is a lower bound: it also has to
+          leave room for the other deciders (same node, filters, awareness).
+        </p>
+      </EuiText>
+      {fixes.length > 0 && (
+        <EuiCallOut title="Limit that would be needed" color="primary" iconType="iInCircle" size="s">
+          {fixes.map((f) => (
+            <div key={f}>
+              <code>{f}</code>
+            </div>
+          ))}
+        </EuiCallOut>
+      )}
+    </>
+  )
+}
+
 function NodeVerdict({ node, u }) {
   const attributes = Object.entries(node.attrs || {}).filter(([k]) => !k.startsWith('_'))
-  const [decider, explanation] = node.code ? nodeDecision(node.code, u) : ['all deciders', 'Nothing blocks this node.']
+  const [decider, explanation] = node.code ? nodeDecision(node.code, u, node) : ['all deciders', 'Nothing blocks this node.']
   return (
     <EuiPanel hasShadow={false} hasBorder paddingSize="m">
       <EuiFlexGroup alignItems="center" gutterSize="s" wrap responsive={false}>
@@ -443,6 +532,7 @@ function UnassignedExplain({ index, shard, u, offNames }) {
           ))}
         </>
       )}
+      {u.limits && (u.reasons.includes('limit') || u.limits.cluster > 0 || u.limits.index > 0) && <ShardLimits u={{ ...u, index }} />}
       {nodes.length === 0 && !lost && u.reasons.includes('no_nodes') && (
         <EuiText size="s" color="subdued">
           <p>No data node is left in the cluster, so there is nothing to decide on.</p>

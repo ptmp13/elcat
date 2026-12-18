@@ -42,7 +42,7 @@ const PAGES = [
   { id: 'cluster', name: 'Cluster', icon: 'cluster', component: Cluster },
   { id: 'tasks', name: 'Tasks', icon: 'clock', component: Tasks },
   { id: 'nodes', name: 'Nodes', icon: 'database', component: Nodes },
-  { id: 'node-removal', name: 'Check remove node', icon: 'minusInCircle', component: NodeRemoval },
+  { id: 'node-removal', name: 'Check remove node', icon: 'minusCircle', component: NodeRemoval },
   { id: 'indices', name: 'Indices', icon: 'indexManagementApp', component: Indices },
   { id: 'datastreams', name: 'Datastream', icon: 'logstashInput', component: Datastreams },
   { id: 'slowlog', name: 'Slowlog', icon: 'clock', component: Slowlog },

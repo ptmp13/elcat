@@ -436,6 +436,34 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
     }
     g.missing = left
   })
+  // shard limits (total_shards_per_node) of the nodes: current, after the node loss and after the allocation
+  const copiesOf = (g) => (g.primary ? 1 : 0) + g.replicas.length + g.missing
+  const totalCopies = work.reduce((s, g) => s + copiesOf(g), 0)
+  unassigned.forEach((u) => {
+    if (!u.nodes) return
+    const info = ix(u.index)
+    const indexCopies = work.reduce((s, g) => (g.index === u.index ? s + copiesOf(g) : s), 0)
+    const dn = Math.max(1, dataNodes.length)
+    u.limits = {
+      cluster: cs.totalPerNode,
+      index: info.limit,
+      // smallest limit that would let every copy fit on the remaining data nodes
+      clusterNeeded: Math.ceil(totalCopies / dn),
+      indexNeeded: Math.ceil(indexCopies / dn),
+      totalCopies,
+      indexCopies,
+      dataNodes: dataNodes.length
+    }
+    u.nodes.forEach((n) => {
+      n.shards = {
+        now: nowLoad.total[n.id] || 0,
+        afterLoss: lossLoad.total[n.id] || 0,
+        afterAllocation: load.total[n.id] || 0,
+        indexNow: (nowLoad.idx[u.index] || {})[n.id] || 0,
+        indexAfter: (load.idx[u.index] || {})[n.id] || 0
+      }
+    })
+  })
   snapshot('allocation')
   const recoverySummary = summarize(work)
   const recoveryLoad = { total: { ...load.total } }
