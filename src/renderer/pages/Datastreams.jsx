@@ -43,6 +43,7 @@ import {
   humanize,
   sectionItems
 } from './Indices'
+import { EsError } from '../EsError'
 
 const REFRESH_INTERVAL_MS = 10000
 
@@ -973,15 +974,34 @@ const SHARD_COLUMNS = [
   }
 ]
 
+const NODES_PATH = '_nodes?filter_path=nodes.*.name,nodes.*.roles'
+const REROUTE_PATH = '_cluster/reroute'
+
+// Data nodes first choice for a shard move; falls back to all nodes when no role information is available.
+function moveTargets(nodes, fromNode) {
+  const all = nodes.filter((n) => n.name !== fromNode)
+  const data = all.filter((n) => n.roles.some((r) => r === 'data' || r.startsWith('data_')))
+  return (data.length ? data : all).map((n) => n.name).sort()
+}
+
+const moveBody = (index, shard, fromNode, toNode) => ({
+  commands: [{ move: { index, shard: shard.shard, from_node: fromNode, to_node: toNode } }]
+})
+
 // Shards of one backing index: GET _cat/shards/<index>
 function IndexShards({ cluster, name }) {
   const [shards, setShards] = useState(null)
   const [error, setError] = useState(null)
   const [sort, setSort] = useState({ field: 'shard', direction: 'asc' })
+  const [reloadKey, setReloadKey] = useState(0)
+  const [nodes, setNodes] = useState([])
+  const [moving, setMoving] = useState(null) // the shard row to move
+  const [toNode, setToNode] = useState('')
+  const [applying, setApplying] = useState(false)
+  const [result, setResult] = useState(null) // { color, title, text }
 
   useEffect(() => {
     let cancelled = false
-    setShards(null)
     window.elcat
       .get(cluster, `_cat/shards/${enc(name)}?format=json&bytes=b&h=shard,prirep,state,node,store`)
       .then((res) => {
@@ -1006,7 +1026,78 @@ function IndexShards({ cluster, name }) {
     return () => {
       cancelled = true
     }
-  }, [cluster, name])
+  }, [cluster, name, reloadKey])
+
+  // nodes are needed only for the target node list of a shard move
+  useEffect(() => {
+    if (!moving) return undefined
+    let cancelled = false
+    window.elcat
+      .get(cluster, NODES_PATH)
+      .then((res) => {
+        if (cancelled) return
+        setNodes(
+          Object.entries((res && res.nodes) || {}).map(([id, n]) => ({ id, name: n.name || id, roles: n.roles || [] }))
+        )
+      })
+      .catch(() => {
+        if (!cancelled) setNodes([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, moving])
+
+  const targets = moving ? moveTargets(nodes, moving.node) : []
+  // keep the selection valid once the node list is loaded
+  useEffect(() => {
+    if (moving && !targets.includes(toNode)) setToNode(targets[0] || '')
+  }, [moving, nodes]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const moveShard = async () => {
+    const body = moveBody(name, moving, moving.node, toNode)
+    setApplying(true)
+    try {
+      await window.elcat.post(cluster, REROUTE_PATH, body)
+      setResult({
+        color: 'success',
+        title: 'Shard move scheduled',
+        text: `${name} [${moving.shard}]: ${moving.node} → ${toNode}`
+      })
+    } catch (e) {
+      setResult({ color: 'danger', title: 'Failed to move shard', text: <EsError message={errorMessage(e)} /> })
+    } finally {
+      setApplying(false)
+      setMoving(null)
+      setReloadKey((k) => k + 1)
+    }
+  }
+
+  const columns = useMemo(
+    () => [
+      ...SHARD_COLUMNS,
+      {
+        name: 'Actions',
+        width: '90px',
+        render: (row) =>
+          row.state === 'STARTED' && row.node ? (
+            <EuiButtonEmpty
+              size="xs"
+              iconType="merge"
+              data-test-subj="moveShardButton"
+              aria-label={`Move shard ${row.shard} of ${name} to another node`}
+              onClick={() => {
+                setMoving(row)
+                setToNode('')
+              }}
+            >
+              Move
+            </EuiButtonEmpty>
+          ) : null
+      }
+    ],
+    [name]
+  )
 
   const sorted = useMemo(() => {
     if (!shards) return []
@@ -1028,16 +1119,61 @@ function IndexShards({ cluster, name }) {
   }
   if (!shards) return <EuiLoadingSpinner size="m" />
   return (
-    <EuiBasicTable
-      tableCaption={`Shards of ${name}`}
-      items={sorted}
-      itemId="id"
-      columns={SHARD_COLUMNS}
-      compressed
-      sorting={{ sort: { field: sort.field, direction: sort.direction } }}
-      onChange={({ sort: s }) => s && setSort({ field: s.field, direction: s.direction })}
-      noItemsMessage="No shards"
-    />
+    <>
+      {result && (
+        <>
+          <EuiCallOut
+            title={result.title}
+            color={result.color}
+            iconType={result.color === 'success' ? 'check' : 'warning'}
+            size="s"
+            onDismiss={() => setResult(null)}
+          >
+            <p>{result.text}</p>
+          </EuiCallOut>
+          <EuiSpacer size="s" />
+        </>
+      )}
+      <EuiBasicTable
+        tableCaption={`Shards of ${name}`}
+        items={sorted}
+        itemId="id"
+        columns={columns}
+        compressed
+        sorting={{ sort: { field: sort.field, direction: sort.direction } }}
+        onChange={({ sort: s }) => s && setSort({ field: s.field, direction: s.direction })}
+        noItemsMessage="No shards"
+      />
+      {moving && (
+        <EuiConfirmModal
+          title={`Move shard ${moving.shard} of ${name}?`}
+          onCancel={() => setMoving(null)}
+          onConfirm={moveShard}
+          cancelButtonText="Cancel"
+          confirmButtonText="Move"
+          buttonColor="warning"
+          isLoading={applying}
+          confirmButtonDisabled={!toNode}
+        >
+          <EuiFormRow label="Target node" fullWidth>
+            <EuiSelect
+              fullWidth
+              options={targets.map((n) => ({ value: n, text: n }))}
+              value={toNode}
+              onChange={(e) => setToNode(e.target.value)}
+              hasNoInitialSelection={!toNode}
+            />
+          </EuiFormRow>
+          <EuiSpacer size="s" />
+          <p>
+            <code>POST {REROUTE_PATH}</code> with:
+          </p>
+          <EuiCodeBlock language="json" fontSize="s" isCopyable>
+            {JSON.stringify(moveBody(name, moving, moving.node, toNode), null, 2)}
+          </EuiCodeBlock>
+        </EuiConfirmModal>
+      )}
+    </>
   )
 }
 
