@@ -5,6 +5,7 @@ import {
   EuiBasicTable,
   EuiButton,
   EuiButtonEmpty,
+  EuiButtonGroup,
   EuiButtonIcon,
   EuiCallOut,
   EuiCodeBlock,
@@ -1036,6 +1037,7 @@ function IndexShards({ cluster, name }) {
   const [disks, setDisks] = useState({})
   const [error, setError] = useState(null)
   const [sort, setSort] = useState({ field: 'shard', direction: 'asc' })
+  const [typeFilter, setTypeFilter] = useState('all') // all | p | r
   const [reloadKey, setReloadKey] = useState(0)
   const [nodes, setNodes] = useState([])
   const [moving, setMoving] = useState(null) // the shard row to move
@@ -1161,6 +1163,13 @@ function IndexShards({ cluster, name }) {
     })
   }, [shards, disks, sort])
 
+  const filtered = useMemo(
+    () => (typeFilter === 'all' ? sorted : sorted.filter((s) => s.prirep === typeFilter)),
+    [sorted, typeFilter]
+  )
+  const primaryCount = shards ? shards.filter((s) => s.prirep === 'p').length : 0
+  const replicaCount = shards ? shards.length - primaryCount : 0
+
   if (error) {
     return (
       <EuiCallOut title={`GET _cat/shards/${name} failed`} color="danger" iconType="warning" size="s">
@@ -1185,9 +1194,21 @@ function IndexShards({ cluster, name }) {
           <EuiSpacer size="s" />
         </>
       )}
+      <EuiButtonGroup
+        legend={`Filter shards of ${name} by type`}
+        buttonSize="compressed"
+        idSelected={typeFilter}
+        onChange={(id) => setTypeFilter(id)}
+        options={[
+          { id: 'all', label: `All (${shards.length})` },
+          { id: 'p', label: `Primary (${primaryCount})` },
+          { id: 'r', label: `Replica (${replicaCount})` }
+        ]}
+      />
+      <EuiSpacer size="s" />
       <EuiBasicTable
         tableCaption={`Shards of ${name}`}
-        items={sorted}
+        items={filtered}
         itemId="id"
         columns={columns}
         compressed
@@ -1228,11 +1249,191 @@ function IndexShards({ cluster, name }) {
   )
 }
 
+const SHARD_PRIMARY_COLOR = '#3B82F6'
+const SHARD_REPLICA_COLOR = '#14B8A6'
+const SHARD_UNASSIGNED_COLOR = '#F59E0B'
+const UNASSIGNED_NODE = 'unassigned'
+
+// Shard chip: the shard number, coloured by primary / replica
+function ShardChip({ shard, selected, dimmed, onClick }) {
+  const isPrimary = shard.prirep === 'p'
+  const color = shard.node ? (isPrimary ? SHARD_PRIMARY_COLOR : SHARD_REPLICA_COLOR) : SHARD_UNASSIGNED_COLOR
+  const started = shard.state === 'STARTED'
+  const title =
+    `shard ${shard.shard} · ${isPrimary ? 'primary' : 'replica'} · ${shard.state}` +
+    (shard.size != null ? ` · ${formatBytes(shard.size)}` : '')
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      style={{
+        position: 'relative',
+        minWidth: 38,
+        height: 30,
+        padding: '0 8px',
+        borderRadius: 6,
+        cursor: 'pointer',
+        font: 'inherit',
+        fontSize: 13,
+        fontWeight: 700,
+        fontVariantNumeric: 'tabular-nums',
+        color: isPrimary ? '#fff' : color,
+        background: isPrimary ? color : `${color}26`,
+        border: `2px ${started ? 'solid' : 'dashed'} ${color}`,
+        boxShadow: selected ? `0 0 0 3px ${color}66, 0 2px 8px ${color}88` : 'none',
+        transform: selected ? 'scale(1.12)' : 'none',
+        opacity: dimmed ? 0.12 : 1,
+        filter: dimmed ? 'grayscale(1)' : 'none',
+        transition: 'opacity 0.2s, transform 0.15s, box-shadow 0.2s, filter 0.2s'
+      }}
+    >
+      {shard.shard}
+      {isPrimary && (
+        <span style={{ fontSize: 8, position: 'absolute', top: 1, right: 3, opacity: 0.85 }}>P</span>
+      )}
+    </button>
+  )
+}
+
+// Shard spread of one backing index by nodes. Click a shard number to highlight
+// its primary and all replicas on the other nodes; everything else fades out.
+function ShardMap({ cluster, name }) {
+  const [shards, setShards] = useState(null)
+  const [error, setError] = useState(null)
+  const [selected, setSelected] = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+    window.elcat
+      .get(cluster, `_cat/shards/${enc(name)}?format=json&bytes=b&h=shard,prirep,state,node,store`)
+      .then((res) => {
+        if (cancelled) return
+        setShards(
+          (Array.isArray(res) ? res : []).map((s, i) => {
+            const size = s.store == null || s.store === '' ? null : Number(s.store)
+            return {
+              id: `${s.shard}/${s.prirep}/${s.node || ''}/${i}`,
+              shard: Number(s.shard),
+              prirep: s.prirep,
+              state: s.state,
+              node: s.node || null,
+              size: Number.isNaN(size) ? null : size
+            }
+          })
+        )
+        setError(null)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(errorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, name])
+
+  const byNode = useMemo(() => {
+    const map = new Map()
+    ;(shards || []).forEach((s) => {
+      const key = s.node || UNASSIGNED_NODE
+      if (!map.has(key)) map.set(key, [])
+      map.get(key).push(s)
+    })
+    map.forEach((list) => list.sort((a, b) => a.shard - b.shard || (a.prirep < b.prirep ? 1 : -1)))
+    return [...map.entries()].sort(([a], [b]) => {
+      if (a === UNASSIGNED_NODE) return 1
+      if (b === UNASSIGNED_NODE) return -1
+      return a.localeCompare(b)
+    })
+  }, [shards])
+
+  if (error) return <EsError message={error} />
+  if (!shards) return <EuiLoadingSpinner size="m" />
+  if (!shards.length) return <EuiText size="s" color="subdued">No shards</EuiText>
+
+  const copies = selected == null ? [] : shards.filter((s) => s.shard === selected)
+  const nodesWithCopies = new Set(copies.map((s) => s.node || UNASSIGNED_NODE))
+
+  const legend = (color, label, filled) => (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 16 }}>
+      <span
+        style={{
+          width: 14,
+          height: 14,
+          borderRadius: 4,
+          border: `2px solid ${color}`,
+          background: filled ? color : `${color}26`
+        }}
+      />
+      {label}
+    </span>
+  )
+
+  return (
+    <div>
+      <EuiText size="xs" color="subdued">
+        {legend(SHARD_PRIMARY_COLOR, 'primary', true)}
+        {legend(SHARD_REPLICA_COLOR, 'replica', false)}
+        {legend(SHARD_UNASSIGNED_COLOR, 'unassigned', false)}
+        <span>dashed border = not STARTED</span>
+        <span style={{ marginLeft: 16 }}>
+          {selected == null
+            ? 'Click a shard number to see where its copies live.'
+            : `Shard ${selected}: ${copies.length} cop${copies.length === 1 ? 'y' : 'ies'} on ${nodesWithCopies.size} node${
+                nodesWithCopies.size === 1 ? '' : 's'
+              }. Click it again to reset.`}
+        </span>
+      </EuiText>
+      <EuiSpacer size="s" />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+        {byNode.map(([node, list]) => {
+          const isUnassigned = node === UNASSIGNED_NODE
+          const hit = nodesWithCopies.has(node)
+          return (
+            <div
+              key={node}
+              style={{
+                flex: '1 1 240px',
+                maxWidth: 520,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: `1px solid ${isUnassigned ? SHARD_UNASSIGNED_COLOR : '#8884'}`,
+                background: hit ? '#8881' : 'transparent',
+                transition: 'background 0.2s'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <EuiIcon type={isUnassigned ? 'warning' : 'storage'} color={isUnassigned ? 'warning' : 'subdued'} />
+                <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>{node}</strong>
+                <EuiBadge color="hollow" style={{ marginLeft: 'auto' }}>
+                  {list.length}
+                </EuiBadge>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {list.map((s) => (
+                  <ShardChip
+                    key={s.id}
+                    shard={s}
+                    selected={selected === s.shard}
+                    dimmed={selected != null && selected !== s.shard}
+                    onClick={() => setSelected((cur) => (cur === s.shard ? null : s.shard))}
+                  />
+                ))}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 // Statistics of one backing index (its part of GET <datastream>/_stats)
 const IndexDetails = React.memo(function IndexDetails({ cluster, name, idx, scope, hideZero }) {
   const stats = idx[scope] || {}
   const range = useTimeRange(cluster, name)
   const [showAll, setShowAll] = useState(false)
+  const [showShardInfo, setShowShardInfo] = useState(false)
   const timeText = (v) => {
     if (range.loading) return '…'
     if (range.error) return 'error'
@@ -1290,7 +1491,16 @@ const IndexDetails = React.memo(function IndexDetails({ cluster, name, idx, scop
             </div>
           )
         })}
-        <div style={{ marginLeft: 'auto' }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <EuiButtonEmpty
+            size="s"
+            color="primary"
+            iconType="grid"
+            isSelected={showShardInfo}
+            onClick={() => setShowShardInfo((v) => !v)}
+          >
+            {showShardInfo ? 'Hide shard info' : 'Shard info'}
+          </EuiButtonEmpty>
           <EuiButtonEmpty
             size="s"
             color="primary"
@@ -1302,6 +1512,16 @@ const IndexDetails = React.memo(function IndexDetails({ cluster, name, idx, scop
           </EuiButtonEmpty>
         </div>
       </div>
+      {showShardInfo && (
+        <>
+          <EuiHorizontalRule margin="m" />
+          <EuiText size="xs" color="subdued">
+            <strong>Shard info</strong> · shards spread by nodes
+          </EuiText>
+          <EuiSpacer size="s" />
+          <ShardMap cluster={cluster} name={name} />
+        </>
+      )}
       <EuiHorizontalRule margin="m" />
       <EuiText size="xs" color="subdued">
         <strong>Shards</strong> · GET _cat/shards/{name}
