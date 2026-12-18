@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   EuiBadge,
   EuiBasicTable,
+  EuiButton,
   EuiButtonEmpty,
   EuiButtonIcon,
   EuiCallOut,
+  EuiDescriptionList,
   EuiFieldSearch,
   EuiFilterButton,
   EuiFilterGroup,
@@ -13,14 +15,21 @@ import {
   EuiFlexItem,
   EuiFormRow,
   EuiHealth,
+  EuiHorizontalRule,
   EuiIcon,
   EuiLink,
+  EuiModal,
+  EuiModalBody,
+  EuiModalFooter,
+  EuiModalHeader,
+  EuiModalHeaderTitle,
   EuiPanel,
   EuiPopover,
   EuiPopoverTitle,
   EuiSelect,
   EuiSpacer,
   EuiText,
+  EuiTextColor,
   EuiTitle
 } from '@elastic/eui'
 import { ENABLE_VALUES, REBALANCE_VALUES, buildModel, filterModel, parseClusterSettings, simulate } from './nodeRemoval'
@@ -236,7 +245,7 @@ const PLACEMENT_PHASES = [
 ]
 
 // the nodes that hold the primary and the replicas of one shard in every phase of the simulation
-function PlacementDetails({ index, shard, placement, offNames }) {
+function PlacementDetails({ index, shard, placement, offNames, onExplain }) {
   const node = (name, primary) => {
     const off = offNames.has(name)
     return (
@@ -291,6 +300,44 @@ function PlacementDetails({ index, shard, placement, offNames }) {
           )
         })
       )}
+      {placement && placement.unassigned && placement.unassigned.length > 0 && (
+        <>
+          <EuiHorizontalRule margin="xs" />
+          <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+            <EuiFlexItem>
+              <EuiText size="xs">
+                <strong>Why it stays unassigned</strong>
+              </EuiText>
+            </EuiFlexItem>
+            {onExplain && (
+              <EuiFlexItem grow={false}>
+                <EuiButtonEmpty size="xs" iconType="inspect" onClick={onExplain}>
+                  Full explanation
+                </EuiButtonEmpty>
+              </EuiFlexItem>
+            )}
+          </EuiFlexGroup>
+          {placement.unassigned.map((u, i) => (
+            <div key={i} style={{ marginTop: 6 }}>
+              <EuiBadge color={u.primary ? 'danger' : 'warning'}>
+                {u.primary ? 'primary' : `${u.count} replica${u.count > 1 ? 's' : ''}`}
+              </EuiBadge>
+              {reasonInfo(u).map((r) => (
+                <EuiText size="xs" key={r.title} style={{ marginTop: 2 }}>
+                  <strong>{r.title}</strong>
+                  {r.detail && <div>{r.detail}</div>}
+                  {r.fix && (
+                    <div>
+                      <EuiTextColor color="subdued">How to fix: {r.fix}</EuiTextColor>
+                    </div>
+                  )}
+                </EuiText>
+              ))}
+            </div>
+          ))}
+        </>
+      )}
+      <EuiSpacer size="xs" />
       <EuiText size="xs" color="subdued">
         P = primary, R = replica. Red crossed-out nodes are the removed ones.
       </EuiText>
@@ -298,9 +345,156 @@ function PlacementDetails({ index, shard, placement, offNames }) {
   )
 }
 
+// what the allocation deciders say about one node (names and wording follow _cluster/allocation/explain)
+function nodeDecision(code, u) {
+  const map = {
+    same_shard: ['same_shard', `A copy of this shard is already on this node (copies: ${(u.holders || []).join(', ') || '-'}). Two copies of a shard cannot share a node.`],
+    filter: ['filter', 'The node does not match the include / exclude / require allocation filters of the cluster or of the index.'],
+    tier: ['data_tier', 'The node does not have the data tier that the index prefers (index.routing.allocation.include._tier_preference).'],
+    awareness: ['awareness', 'The node has no value for the awareness attribute, or one more copy here would break the even spread across attribute values (zones / racks).'],
+    limit: ['shard_limit', 'The node already holds the maximum number of shards (total_shards_per_node).'],
+    disk: ['disk_threshold', 'The node is above the low disk watermark, or the shard does not fit below the high watermark.'],
+    enable: ['enable', `Replica allocation is switched off (allocation.enable = ${u.enable}).`]
+  }
+  return map[code] || [code, '']
+}
+
+const NODE_DECISION_COLUMNS = [
+  { field: 'decider', name: 'Decider', width: '160px', render: (v) => <code>{v}</code> },
+  { field: 'decision', name: 'Decision', width: '90px', render: (v) => <EuiBadge color={v === 'YES' ? 'success' : 'danger'}>{v}</EuiBadge> },
+  { field: 'explanation', name: 'Explanation', render: (v) => <span style={{ wordBreak: 'break-word' }}>{v}</span> }
+]
+
+function NodeVerdict({ node, u }) {
+  const attributes = Object.entries(node.attrs || {}).filter(([k]) => !k.startsWith('_'))
+  const [decider, explanation] = node.code ? nodeDecision(node.code, u) : ['all deciders', 'Nothing blocks this node.']
+  return (
+    <EuiPanel hasShadow={false} hasBorder paddingSize="m">
+      <EuiFlexGroup alignItems="center" gutterSize="s" wrap responsive={false}>
+        <EuiFlexItem grow={false}>
+          <EuiText size="s">
+            <strong>{node.name}</strong>
+          </EuiText>
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiBadge color={node.code ? 'danger' : 'success'}>{node.code ? 'NO' : 'YES'}</EuiBadge>
+        </EuiFlexItem>
+        {attributes.map(([k, v]) => (
+          <EuiFlexItem grow={false} key={k}>
+            <EuiBadge color="hollow">{`${k}: ${v}`}</EuiBadge>
+          </EuiFlexItem>
+        ))}
+      </EuiFlexGroup>
+      <EuiSpacer size="s" />
+      <EuiBasicTable
+        tableCaption="Allocation deciders"
+        items={[{ decider, decision: node.code ? 'NO' : 'YES', explanation }]}
+        columns={NODE_DECISION_COLUMNS}
+      />
+    </EuiPanel>
+  )
+}
+
+// one still unassigned copy: overview, verdict and the decision of every remaining node (like the Recovery page "Why?" view)
+function UnassignedExplain({ index, shard, u, offNames }) {
+  const info = reasonInfo(u)
+  const lost = u.reasons.includes('primary_lost')
+  const overview = [
+    { title: 'Index', description: index },
+    { title: 'Shard', description: shard },
+    {
+      title: 'Role',
+      description: <EuiBadge color={u.primary ? 'primary' : 'default'}>{u.primary ? 'primary' : 'replica'}</EuiBadge>
+    },
+    { title: 'Current state', description: <EuiBadge color="danger">unassigned</EuiBadge> },
+    { title: 'Unassigned reason', description: lost ? `NODE_LEFT (${u.lostOn})` : info.map((r) => r.title).join('; ') },
+    !u.primary && u.count > 1 ? { title: 'Copies unassigned', description: u.count } : null,
+    u.wanted != null ? { title: 'Replicas wanted', description: u.wanted } : null,
+    u.holders ? { title: 'Copies on nodes', description: u.holders.length > 0 ? u.holders.join(', ') : '-' } : null,
+    u.enable ? { title: 'allocation.enable', description: u.enable } : null
+  ].filter((i) => i && i.description != null && i.description !== '')
+  const nodes = u.nodes || []
+  const nodesNo = nodes.filter((n) => n.code).length
+  return (
+    <>
+      <EuiCallOut title="Can allocate: no" color={u.primary ? 'danger' : 'warning'} iconType="question" size="s">
+        {info.map((r) => (
+          <div key={r.title} style={{ marginBottom: 4 }}>
+            <strong>{r.title}</strong>
+            {r.detail && <div>{r.detail}</div>}
+            {r.fix && <div>How to fix: {r.fix}</div>}
+          </div>
+        ))}
+      </EuiCallOut>
+      <EuiSpacer size="m" />
+      <EuiDescriptionList type="column" compressed columnWidths={[1, 3]} listItems={overview} />
+      {nodes.length > 0 && (
+        <>
+          <EuiSpacer size="m" />
+          <EuiTitle size="xs">
+            <h4>{`Decisions per remaining data node (${nodes.length}, ${nodesNo} say NO)`}</h4>
+          </EuiTitle>
+          <EuiSpacer size="s" />
+          {nodes.map((n) => (
+            <React.Fragment key={n.id}>
+              <NodeVerdict node={n} u={u} />
+              <EuiSpacer size="s" />
+            </React.Fragment>
+          ))}
+        </>
+      )}
+      {nodes.length === 0 && !lost && u.reasons.includes('no_nodes') && (
+        <EuiText size="s" color="subdued">
+          <p>No data node is left in the cluster, so there is nothing to decide on.</p>
+        </EuiText>
+      )}
+      {offNames && offNames.size > 0 && (
+        <EuiText size="xs" color="subdued">
+          <p>{`Removed (not in this list): ${Array.from(offNames).join(', ')}. This is a simulation - the real cluster is not asked.`}</p>
+        </EuiText>
+      )}
+    </>
+  )
+}
+
+function UnassignedModal({ index, shard, placement, offNames, onClose }) {
+  const entries = (placement && placement.unassigned) || []
+  return (
+    <EuiModal onClose={onClose} style={{ width: 1000, maxWidth: '95vw' }}>
+      <EuiModalHeader>
+        <EuiModalHeaderTitle>
+          <span style={{ wordBreak: 'break-all' }}>{`Why? ${index} [${shard}]`}</span>
+        </EuiModalHeaderTitle>
+      </EuiModalHeader>
+      <EuiModalBody>
+        <EuiText size="xs" color="subdued">
+          <p>Simulated after node loss and allocation - the verdicts come from the simulation, not from _cluster/allocation/explain.</p>
+        </EuiText>
+        <EuiSpacer size="s" />
+        {entries.map((u, i) => (
+          <React.Fragment key={i}>
+            {i > 0 && <EuiHorizontalRule />}
+            <UnassignedExplain index={index} shard={shard} u={u} offNames={i === 0 ? offNames : null} />
+          </React.Fragment>
+        ))}
+      </EuiModalBody>
+      <EuiModalFooter>
+        <EuiButton onClick={onClose} fill>
+          Close
+        </EuiButton>
+      </EuiModalFooter>
+    </EuiModal>
+  )
+}
+
 function ShardLink({ index, shard, label, placement, offNames }) {
   const [open, setOpen] = useState(false)
+  const [explain, setExplain] = useState(false)
   return (
+    <>
+    {explain && (
+      <UnassignedModal index={index} shard={shard} placement={placement} offNames={offNames} onClose={() => setExplain(false)} />
+    )}
     <EuiPopover
       isOpen={open}
       closePopover={() => setOpen(false)}
@@ -313,8 +507,20 @@ function ShardLink({ index, shard, label, placement, offNames }) {
         </EuiLink>
       }
     >
-      {open && <PlacementDetails index={index} shard={shard} placement={placement} offNames={offNames} />}
+      {open && (
+        <PlacementDetails
+          index={index}
+          shard={shard}
+          placement={placement}
+          offNames={offNames}
+          onExplain={() => {
+            setOpen(false)
+            setExplain(true)
+          }}
+        />
+      )}
     </EuiPopover>
+    </>
   )
 }
 
@@ -323,12 +529,16 @@ function ShardsCell({ group, placements, offNames }) {
   const [expanded, setExpanded] = useState(false)
   const list = expanded ? group.shardList : group.shardList.slice(0, MAX_SHARDS_SHOWN)
   const rest = group.shardList.length - MAX_SHARDS_SHOWN
+  const badge = (
+    <EuiBadge color={group.primary ? 'danger' : 'warning'} style={{ marginLeft: 4 }}>
+      {group.primary ? 'primary' : 'replica'}
+    </EuiBadge>
+  )
+  // one nowrap item per shard (number + primary/replica), items wrap between each other
   return (
-    <span>
-      {'['}
-      {list.map(([s, c], i) => (
-        <React.Fragment key={s}>
-          {i > 0 && ', '}
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', minWidth: 120 }}>
+      {list.map(([s, c]) => (
+        <span key={s} style={{ whiteSpace: 'nowrap' }}>
           <ShardLink
             index={group.index}
             shard={s}
@@ -336,17 +546,15 @@ function ShardsCell({ group, placements, offNames }) {
             placement={placements && placements[`${group.index}|${s}`]}
             offNames={offNames}
           />
-        </React.Fragment>
+          {badge}
+        </span>
       ))}
       {rest > 0 && (
-        <>
-          {', '}
+        <span style={{ whiteSpace: 'nowrap' }}>
           <EuiLink onClick={() => setExpanded(!expanded)}>{expanded ? 'show fewer' : `… +${rest}`}</EuiLink>
-        </>
+        </span>
       )}
-      {']'}{' '}
-      <EuiBadge color={group.primary ? 'danger' : 'warning'}>{group.primary ? 'primary' : 'replica'}</EuiBadge>
-    </span>
+    </div>
   )
 }
 
@@ -537,7 +745,68 @@ function UnassignedGroup({ group }) {
   )
 }
 
-export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
+// cluster.routing.allocation.awareness.*: which attributes are used, forced values and the nodes without the attribute
+function AwarenessInfo({ settings, nodes, offIds, attributesMissing }) {
+  if (!settings.awareness || settings.awareness.length === 0) return null
+  const isData = (n) => (n.roles || []).some((r) => r === 'data' || r.startsWith('data_'))
+  const dataNodes = nodes.filter(isData)
+  const off = new Set(offIds)
+  return (
+    <>
+      <EuiSpacer size="s" />
+      <EuiCallOut title="Allocation awareness is enabled" color="primary" iconType="iInCircle" size="s">
+        {settings.awareness.map((attr) => {
+          const forced = settings.forced[attr]
+          const groups = {}
+          const missing = []
+          dataNodes.forEach((n) => {
+            const v = n.attrs[attr]
+            if (v == null) missing.push(n)
+            else (groups[v] || (groups[v] = [])).push(n)
+          })
+          const values = Array.from(new Set([...Object.keys(groups), ...(forced || [])])).sort()
+          return (
+            <div key={attr} style={{ marginBottom: 6 }}>
+              <EuiText size="xs">
+                <strong>{attr}</strong>
+                {forced && forced.length > 0 ? ` (forced values: ${forced.join(', ')})` : ' (not forced)'}
+              </EuiText>
+              <EuiFlexGroup gutterSize="xs" wrap responsive={false}>
+                {values.map((v) => {
+                  const list = groups[v] || []
+                  const left = list.filter((n) => !off.has(n.id)).length
+                  return (
+                    <EuiFlexItem grow={false} key={v}>
+                      <EuiBadge
+                        color={left === 0 ? 'danger' : left < list.length ? 'warning' : 'hollow'}
+                        title={list.map((n) => n.name).join(', ')}
+                      >{`${v}: ${left}/${list.length} node${list.length === 1 ? '' : 's'}`}</EuiBadge>
+                    </EuiFlexItem>
+                  )
+                })}
+              </EuiFlexGroup>
+              {missing.length > 0 && (
+                <EuiText size="xs" color="danger">
+                  {`Data node(s) without attribute "${attr}": ${missing.map((n) => n.name).join(', ')}. Elasticsearch never allocates shards to them while awareness uses this attribute.`}
+                </EuiText>
+              )}
+            </div>
+          )
+        })}
+        <EuiText size="xs" color="subdued">
+          Red = no node left in that value. With forced awareness the missing copies stay unassigned; without it the copies may all end up in the remaining values.
+        </EuiText>
+        {attributesMissing && (
+          <EuiText size="xs" color="danger">
+            Node attributes could not be read (_cat/nodeattrs failed), so every node looks like it has no attribute.
+          </EuiText>
+        )}
+      </EuiCallOut>
+    </>
+  )
+}
+
+export default function NodeRemovalSimulator({ cluster, rows, attributes, attributesMissing }) {
   const [off, setOff] = useState([])
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -816,6 +1085,8 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
               </EuiCallOut>
             </>
           )}
+
+          <AwarenessInfo settings={result.settings} nodes={nodes} offIds={offIds} attributesMissing={attributesMissing} />
 
           <EuiSpacer size="m" />
           <EuiFlexGroup gutterSize="m" responsive>

@@ -29,6 +29,7 @@ function toRows(response, masterId) {
 export default function NodeRemoval({ cluster }) {
   const [rows, setRows] = useState([])
   const [attributes, setAttributes] = useState([])
+  const [attributesMissing, setAttributesMissing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
@@ -43,6 +44,7 @@ export default function NodeRemoval({ cluster }) {
       ])
       const masterId = Array.isArray(master) && master.length > 0 ? master[0].id : null
       setAttributes(Array.isArray(attrs) ? attrs : [])
+      setAttributesMissing(!Array.isArray(attrs))
       setRows(toRows(res, masterId))
       setError(null)
     } catch (e) {
@@ -79,7 +81,7 @@ export default function NodeRemoval({ cluster }) {
             <EuiSpacer />
           </>
         )}
-        <NodeRemovalSimulator cluster={cluster} rows={rows} attributes={attributes} />
+        <NodeRemovalSimulator cluster={cluster} rows={rows} attributes={attributes} attributesMissing={attributesMissing} />
       </EuiPageTemplate.Section>
     </>
   )

@@ -365,9 +365,24 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
       r.active = true
     })
     if (g.missing === 0) return
+    // verdict of every remaining data node for one more copy of this shard (like the node decisions of _cluster/allocation/explain)
+    const verdicts = (forced) => {
+      const others = copyNodes(g)
+      return dataNodes.map((n) => ({ id: n.id, name: n.name, attrs: n.attrs, code: forced || check(g, n, others) }))
+    }
+    const detail = () => ({ wanted: g.wanted, holders: copyNodes(g).map(nameOf), primaryNode: nameOf(g.primary.node) })
     const enableVal = enableFor(g.index)
     if (!allowsAlloc(enableVal, false)) {
-      unassigned.push({ index: g.index, shard: g.shard, primary: false, reasons: ['enable'], enable: enableVal, count: g.missing })
+      unassigned.push({
+        index: g.index,
+        shard: g.shard,
+        primary: false,
+        reasons: ['enable'],
+        enable: enableVal,
+        count: g.missing,
+        ...detail(),
+        nodes: verdicts('enable')
+      })
       return
     }
     const info = ix(g.index)
@@ -394,7 +409,9 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
           shard: g.shard,
           primary: false,
           reasons: reasons.size ? [...reasons] : ['no_nodes'],
-          count: left
+          count: left,
+          ...detail(),
+          nodes: verdicts()
         })
         break
       }
@@ -490,6 +507,11 @@ export function simulate({ model, nodes, offIds, clusterSettings, enable, rebala
     }
   }
   snapshot('rebalance')
+  // why a copy of the shard is still unassigned (entries of `unassigned`, which can hold primary and replica of one shard)
+  unassigned.forEach((u) => {
+    const entry = placements[`${u.index}|${u.shard}`]
+    if (entry) (entry.unassigned || (entry.unassigned = [])).push(u)
+  })
   const finalLoad = load
 
   // data that only existed on the removed nodes comes back when a node returns - if the settings allow it
