@@ -114,7 +114,9 @@ export function buildModel(stateRes, indicesCat) {
   const groups = []
   Object.entries(rt).forEach(([name, idx]) => {
     const meta = md[name] || {}
-    indices[name] = { name, settings: flatten(meta.settings || {}), shardBytes: shardBytes[name] || 0 }
+    const settings = flatten(meta.settings || {})
+    const created = Number(settings['index.creation_date'])
+    indices[name] = { name, settings, shardBytes: shardBytes[name] || 0, created: Number.isFinite(created) ? created : null }
     Object.entries(idx.shards || {}).forEach(([num, copies]) => {
       const g = { index: name, shard: num, primary: null, replicas: [], wanted: 0 }
       copies.forEach((c) => {
@@ -131,6 +133,19 @@ export function buildModel(stateRes, indicesCat) {
     })
   })
   return { indices, groups }
+}
+
+// drops the indices created before the cutoff (epoch ms); indices without a creation date are kept
+export function filterModel(model, cutoff) {
+  if (!model || !Number.isFinite(cutoff)) return { model, ignored: 0 }
+  const keep = {}
+  let ignored = 0
+  Object.entries(model.indices).forEach(([name, meta]) => {
+    if (meta.created != null && meta.created < cutoff) ignored += 1
+    else keep[name] = meta
+  })
+  if (ignored === 0) return { model, ignored }
+  return { model: { indices: keep, groups: model.groups.filter((g) => keep[g.index]) }, ignored }
 }
 
 const allowsAlloc = (enable, primary) => enable === 'all' || (enable === 'primaries' && primary)

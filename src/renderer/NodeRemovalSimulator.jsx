@@ -8,6 +8,7 @@ import {
   EuiFilterButton,
   EuiFilterGroup,
   EuiFlexGroup,
+  EuiFieldText,
   EuiFlexItem,
   EuiFormRow,
   EuiHealth,
@@ -17,7 +18,7 @@ import {
   EuiText,
   EuiTitle
 } from '@elastic/eui'
-import { ENABLE_VALUES, REBALANCE_VALUES, buildModel, parseClusterSettings, simulate } from './nodeRemoval'
+import { ENABLE_VALUES, REBALANCE_VALUES, buildModel, filterModel, parseClusterSettings, simulate } from './nodeRemoval'
 
 const STATE_PATH =
   '_cluster/state/routing_table,metadata?filter_path=' +
@@ -26,6 +27,7 @@ const STATE_PATH =
     'routing_table.indices.*.shards.*.primary',
     'routing_table.indices.*.shards.*.state',
     'routing_table.indices.*.shards.*.relocating_node',
+    'metadata.indices.*.settings.index.creation_date',
     'metadata.indices.*.settings.index.auto_expand_replicas',
     'metadata.indices.*.settings.index.routing',
     'metadata.indices.*.settings.index.unassigned'
@@ -247,6 +249,7 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
   const [loadedAt, setLoadedAt] = useState(null)
   const [enable, setEnable] = useState('')
   const [rebalance, setRebalance] = useState('')
+  const [since, setSince] = useState('')
 
   const nodes = useMemo(
     () =>
@@ -302,18 +305,25 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
 
   const offIds = useMemo(() => off.filter((id) => nodes.some((n) => n.id === id)), [off, nodes])
 
+  // indices created before the chosen date (start of that day, local time) are ignored
+  const filtered = useMemo(() => {
+    if (!data) return null
+    const cutoff = since ? new Date(`${since}T00:00:00`).getTime() : NaN
+    return filterModel(data.model, cutoff)
+  }, [data, since])
+
   const result = useMemo(() => {
-    if (!data || nodes.length === 0) return null
-    return simulate({ model: data.model, nodes, offIds, clusterSettings: data.settings, enable, rebalance })
-  }, [data, nodes, offIds, enable, rebalance])
+    if (!filtered || nodes.length === 0) return null
+    return simulate({ model: filtered.model, nodes, offIds, clusterSettings: data.settings, enable, rebalance })
+  }, [filtered, data, nodes, offIds, enable, rebalance])
 
   const comparison = useMemo(() => {
-    if (!data || nodes.length === 0) return []
+    if (!filtered || nodes.length === 0) return []
     return ENABLE_VALUES.map((value) => {
-      const r = simulate({ model: data.model, nodes, offIds, clusterSettings: data.settings, enable: value, skipRebalance: true })
+      const r = simulate({ model: filtered.model, nodes, offIds, clusterSettings: data.settings, enable: value, skipRebalance: true })
       return { value, r }
     })
-  }, [data, nodes, offIds])
+  }, [filtered, data, nodes, offIds])
 
   const effectiveEnable = result ? result.settings.enable : null
 
@@ -429,6 +439,28 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
                     { value: '', text: `Current (${data.settings['cluster.routing.rebalance.enable'] || 'all'})` },
                     ...REBALANCE_VALUES.map((v) => ({ value: v, text: v }))
                   ]}
+                />
+              </EuiFormRow>
+            </EuiFlexItem>
+            <EuiFlexItem grow={false} style={{ minWidth: 240 }}>
+              <EuiFormRow
+                label="Ignore indices older than"
+                helpText={
+                  since
+                    ? `${filtered ? filtered.ignored : 0} index(es) created before ${since} are ignored`
+                    : 'Empty: all indices are included'
+                }
+              >
+                <EuiFieldText
+                  compressed
+                  type="date"
+                  value={since}
+                  onChange={(e) => setSince(e.target.value)}
+                  append={
+                    since ? (
+                      <EuiButtonIcon iconType="cross" aria-label="Clear the date" onClick={() => setSince('')} />
+                    ) : undefined
+                  }
                 />
               </EuiFormRow>
             </EuiFlexItem>
