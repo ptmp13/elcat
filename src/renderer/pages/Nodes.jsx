@@ -34,6 +34,8 @@ const NODES_STATS_PATH = '_nodes/stats'
 
 const MASTER_PATH = '_cat/master?format=json'
 
+const ATTRS_PATH = '_cat/nodeattrs?format=json&h=node,id,host,ip,port,attr,value'
+
 const ROUTING_PATH =
   '_cluster/state/routing_table?filter_path=routing_table.indices.*.shards.*.node,routing_table.indices.*.shards.*.primary'
 
@@ -455,6 +457,16 @@ const columns = [
   { field: 'shards', name: 'Total shards', sortable: true, dataType: 'number', render: formatNumber }
 ]
 
+const attributeColumns = [
+  { field: 'node', name: 'Node', sortable: true, render: (name) => <strong>{name}</strong> },
+  { field: 'attr', name: 'Attribute', sortable: true },
+  { field: 'value', name: 'Value', sortable: true },
+  { field: 'host', name: 'Host', sortable: true },
+  { field: 'ip', name: 'IP', sortable: true },
+  { field: 'port', name: 'Port', sortable: true },
+  { field: 'id', name: 'Node ID', sortable: true }
+]
+
 const sum = (rows, field) => rows.reduce((acc, r) => acc + (r[field] || 0), 0)
 
 const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
@@ -716,6 +728,7 @@ export default function Nodes({ cluster }) {
   const [showReadme, setShowReadme] = useState(false)
   const [masterId, setMasterId] = useState(null)
   const [expanded, setExpanded] = useState({})
+  const [attributes, setAttributes] = useState([])
   const [hideEmpty, setHideEmpty] = useState(() => localStorage.getItem(HIDE_EMPTY_KEY) === 'true')
   const previous = useRef(null)
 
@@ -725,13 +738,16 @@ export default function Nodes({ cluster }) {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [res, routing, master] = await Promise.all([
+      const [res, routing, master, attrs] = await Promise.all([
         window.elcat.get(cluster.name, NODES_STATS_PATH),
         // shard counts are optional: a failure here must not hide the node stats
         window.elcat.get(cluster.name, ROUTING_PATH).catch(() => null),
         // the master lookup is optional too (there is no master during an election)
-        window.elcat.get(cluster.name, MASTER_PATH).catch(() => null)
+        window.elcat.get(cluster.name, MASTER_PATH).catch(() => null),
+        // node attributes are optional as well
+        window.elcat.get(cluster.name, ATTRS_PATH).catch(() => null)
       ])
+      setAttributes(Array.isArray(attrs) ? attrs : [])
       const currentMasterId = Array.isArray(master) && master.length > 0 ? master[0].id : null
       setMasterId(currentMasterId)
       const next = flattenDiscovery(res, previous.current, currentMasterId)
@@ -810,7 +826,7 @@ export default function Nodes({ cluster }) {
     <>
       <EuiPageTemplate.Header
         pageTitle="Nodes"
-        description={`GET ${NODES_STATS_PATH} + GET ${MASTER_PATH} + GET ${ROUTING_PATH} · ${cluster.name} (${cluster.address})`}
+        description={`GET ${NODES_STATS_PATH} + GET ${MASTER_PATH} + GET ${ROUTING_PATH} + GET ${ATTRS_PATH} · ${cluster.name} (${cluster.address})`}
       >
         <div>
         <EuiFlexGroup gutterSize="s" responsive={false} wrap={false} alignItems="center" style={{ overflowX: 'auto' }}>
@@ -933,6 +949,22 @@ export default function Nodes({ cluster }) {
           sorting={{ sort: { field: 'node', direction: 'asc' } }}
           loading={initial}
           message={loading ? 'Loading…' : 'No nodes found'}
+        />
+        <EuiSpacer size="xl" />
+        <EuiTitle size="s">
+          <h3>Node attributes</h3>
+        </EuiTitle>
+        <EuiSpacer size="s" />
+        <EuiInMemoryTable
+          tableCaption="Node attributes"
+          items={attributes}
+          itemId={(item) => `${item.id}:${item.attr}`}
+          columns={attributeColumns}
+          search={{ box: { incremental: true, placeholder: 'Search attributes…' } }}
+          pagination={{ initialPageSize: 20, pageSizeOptions: [10, 20, 50, 100] }}
+          sorting={{ sort: { field: 'node', direction: 'asc' } }}
+          loading={initial}
+          message={loading ? 'Loading…' : 'No node attributes found'}
         />
       </EuiPageTemplate.Section>
     </>
