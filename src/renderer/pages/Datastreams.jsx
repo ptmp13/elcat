@@ -944,6 +944,103 @@ function Block({ icon, color, title, subtitle, tinted, children }) {
 const DATASTREAM_BLOCK_COLOR = '#6092C0'
 const INDEX_BLOCK_COLOR = '#9170B8'
 
+const SHARD_STATE_COLORS = { STARTED: 'success', INITIALIZING: 'warning', RELOCATING: 'warning', UNASSIGNED: 'danger' }
+
+const SHARD_COLUMNS = [
+  { field: 'shard', name: 'Shard', sortable: true, dataType: 'number', width: '80px' },
+  {
+    field: 'prirep',
+    name: 'Type',
+    sortable: true,
+    width: '110px',
+    render: (v) => (v === 'p' ? <EuiBadge color="primary">primary</EuiBadge> : <EuiBadge color="hollow">replica</EuiBadge>)
+  },
+  {
+    field: 'state',
+    name: 'State',
+    sortable: true,
+    width: '140px',
+    render: (v) => (v ? <EuiHealth color={SHARD_STATE_COLORS[v] || 'subdued'}>{v}</EuiHealth> : '-')
+  },
+  { field: 'node', name: 'Node', sortable: true, render: (v) => v || '-' },
+  {
+    field: 'size',
+    name: 'Size',
+    sortable: true,
+    dataType: 'number',
+    width: '120px',
+    render: (v) => (v == null ? '-' : formatBytes(v))
+  }
+]
+
+// Shards of one backing index: GET _cat/shards/<index>
+function IndexShards({ cluster, name }) {
+  const [shards, setShards] = useState(null)
+  const [error, setError] = useState(null)
+  const [sort, setSort] = useState({ field: 'shard', direction: 'asc' })
+
+  useEffect(() => {
+    let cancelled = false
+    setShards(null)
+    window.elcat
+      .get(cluster, `_cat/shards/${enc(name)}?format=json&bytes=b&h=shard,prirep,state,node,store`)
+      .then((res) => {
+        if (cancelled) return
+        const list = (Array.isArray(res) ? res : []).map((s) => {
+          const size = s.store == null || s.store === '' ? null : Number(s.store)
+          return {
+            id: `${s.shard}/${s.prirep}/${s.node || ''}`,
+            shard: Number(s.shard),
+            prirep: s.prirep,
+            state: s.state,
+            node: s.node,
+            size: Number.isNaN(size) ? null : size
+          }
+        })
+        setShards(list)
+        setError(null)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(errorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, name])
+
+  const sorted = useMemo(() => {
+    if (!shards) return []
+    const dir = sort.direction === 'asc' ? 1 : -1
+    return [...shards].sort((a, b) => {
+      const x = a[sort.field]
+      const y = b[sort.field]
+      if (typeof x === 'number' || typeof y === 'number') return ((x ?? -1) - (y ?? -1)) * dir
+      return String(x ?? '').localeCompare(String(y ?? '')) * dir
+    })
+  }, [shards, sort])
+
+  if (error) {
+    return (
+      <EuiCallOut title={`GET _cat/shards/${name} failed`} color="danger" iconType="warning" size="s">
+        <p>{error}</p>
+      </EuiCallOut>
+    )
+  }
+  if (!shards) return <EuiLoadingSpinner size="m" />
+  return (
+    <EuiBasicTable
+      tableCaption={`Shards of ${name}`}
+      items={sorted}
+      itemId="id"
+      columns={SHARD_COLUMNS}
+      compressed
+      sorting={{ sort: { field: sort.field, direction: sort.direction } }}
+      onChange={({ sort: s }) => s && setSort({ field: s.field, direction: s.direction })}
+      noItemsMessage="No shards"
+    />
+  )
+}
+
 // Statistics of one backing index (its part of GET <datastream>/_stats)
 const IndexDetails = React.memo(function IndexDetails({ cluster, name, idx, scope, hideZero }) {
   const stats = idx[scope] || {}
@@ -1018,6 +1115,12 @@ const IndexDetails = React.memo(function IndexDetails({ cluster, name, idx, scop
           </EuiButtonEmpty>
         </div>
       </div>
+      <EuiHorizontalRule margin="m" />
+      <EuiText size="xs" color="subdued">
+        <strong>Shards</strong> · GET _cat/shards/{name}
+      </EuiText>
+      <EuiSpacer size="xs" />
+      <IndexShards cluster={cluster} name={name} />
       {showAll && (
         <>
           <EuiHorizontalRule margin="m" />
