@@ -18,6 +18,7 @@ import {
   EuiTitle
 } from '@elastic/eui'
 import { useColumnsPicker } from '../ColumnsPicker'
+import { EsError } from '../EsError'
 
 const REFRESH_INTERVAL_MS = 5000
 const ROUTING_TABLE_PATH = '_cluster/state/routing_table'
@@ -265,7 +266,13 @@ export default function Shards({ cluster }) {
     } catch (e) {
       setToasts((t) => [
         ...t,
-        { id: `${Date.now()}-${t.length}`, color: 'danger', title: 'Failed to move shard', text: e.message }
+        {
+          id: `${Date.now()}-${t.length}`,
+          color: 'danger',
+          title: 'Failed to move shard',
+          text: <EsError message={e.message} />,
+          toastLifeTimeMs: 30000
+        }
       ])
     } finally {
       setApplying(false)
