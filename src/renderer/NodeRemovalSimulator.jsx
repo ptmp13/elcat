@@ -55,21 +55,65 @@ const ENABLE_HELP = {
   none: 'no allocation at all - lost replicas stay unassigned'
 }
 
-function reasonText(entry) {
+function reasonInfo(entry) {
   const codes = {
-    enable: `cluster.routing.allocation.enable = ${entry.enable} does not allow replicas to be allocated`,
-    same_shard: 'every remaining data node already holds a copy of this shard (not enough data nodes)',
-    filter: 'allocation filters (include / exclude / require) rule out the remaining nodes',
-    tier: 'no remaining node in the preferred data tier of the index',
-    awareness: 'allocation awareness: no node left in a suitable zone / rack',
-    limit: 'total_shards_per_node limit reached on the remaining nodes',
-    disk: 'disk watermarks: the remaining nodes are too full',
-    no_nodes: 'no data nodes left',
-    primary_lost: `no other copy exists - the data was only on ${entry.lostOn || 'the removed node'}; RED until that node returns`,
-    primary_unassigned: 'the primary was already unassigned before the removal',
-    no_primary: 'the primary is unassigned, so the replica cannot be allocated'
+    enable: {
+      title: `Allocation disabled (allocation.enable = ${entry.enable})`,
+      detail: 'The allocation setting does not allow replicas to be allocated, so lost replicas are not rebuilt.',
+      fix: 'Set cluster.routing.allocation.enable to "all" (and check index.routing.allocation.enable on the index).'
+    },
+    same_shard: {
+      title: 'Not enough data nodes',
+      detail: 'Every remaining data node already holds a copy of this shard, and two copies of a shard cannot share a node.',
+      fix: 'Add a data node, or lower index.number_of_replicas.'
+    },
+    filter: {
+      title: 'Allocation filters',
+      detail: 'index.routing.allocation / cluster.routing.allocation include, exclude or require rules rule out the remaining nodes.',
+      fix: 'Relax the include / exclude / require filters, or add a node that matches them.'
+    },
+    tier: {
+      title: 'Data tier',
+      detail: 'No remaining node is in the data tier the index prefers (_tier_preference).',
+      fix: 'Add a node with that data role, or change index.routing.allocation.include._tier_preference.'
+    },
+    awareness: {
+      title: 'Allocation awareness',
+      detail: 'No remaining node is in a suitable zone / rack (forced awareness may keep the copy unassigned on purpose).',
+      fix: 'Bring a node back in the missing zone, or disable forced awareness.'
+    },
+    limit: {
+      title: 'total_shards_per_node limit',
+      detail: 'The remaining nodes already hold the maximum number of shards allowed per node.',
+      fix: 'Raise index.routing.allocation.total_shards_per_node / cluster.routing.allocation.total_shards_per_node, or add nodes.'
+    },
+    disk: {
+      title: 'Disk watermarks',
+      detail: 'The remaining nodes are too full: they are above the low disk watermark.',
+      fix: 'Free disk space, add a node, or raise cluster.routing.allocation.disk.watermark.low.'
+    },
+    no_nodes: {
+      title: 'No data nodes left',
+      detail: 'There is no remaining data node that can hold the shard.',
+      fix: 'Bring a data node back.'
+    },
+    primary_lost: {
+      title: 'Only copy was on a removed node',
+      detail: `No other copy exists - the data was only on ${entry.lostOn || 'the removed node'}. The cluster stays RED until that node returns.`,
+      fix: 'Bring the node back (allocation.enable must be "all" or "primaries"), or restore the index from a snapshot.'
+    },
+    primary_unassigned: {
+      title: 'Primary was already unassigned',
+      detail: 'This primary was unassigned before the removal, so it is not caused by the removed node.',
+      fix: 'Run GET _cluster/allocation/explain to see why.'
+    },
+    no_primary: {
+      title: 'Primary is unassigned',
+      detail: 'A replica cannot be allocated while its primary is unassigned.',
+      fix: 'Recover the primary first.'
+    }
   }
-  return entry.reasons.map((r) => codes[r] || r)
+  return entry.reasons.map((r) => codes[r] || { title: r, detail: '', fix: '' })
 }
 
 function StatusHealth({ status }) {
@@ -111,11 +155,66 @@ function groupUnassigned(entries) {
   const map = {}
   entries.forEach((e) => {
     const key = `${e.primary}|${e.reasons.join(',')}|${e.enable || ''}|${e.lostOn || ''}`
-    const g = map[key] || (map[key] = { key, primary: e.primary, why: reasonText(e), shards: 0, indices: new Set() })
+    const g = map[key] || (map[key] = { key, primary: e.primary, why: reasonInfo(e), shards: 0, indices: {} })
     g.shards += e.count
-    g.indices.add(e.index)
+    g.indices[e.index] = (g.indices[e.index] || 0) + e.count
   })
-  return Object.values(map).map((g) => ({ ...g, indices: [...g.indices] }))
+  return Object.values(map)
+    .map((g) => ({ ...g, indices: Object.entries(g.indices).sort((a, b) => b[1] - a[1]) }))
+    .sort((a, b) => Number(b.primary) - Number(a.primary) || b.shards - a.shards)
+}
+
+const MAX_INDEX_BADGES = 8
+
+function UnassignedGroup({ group }) {
+  const color = group.primary ? 'danger' : 'warning'
+  const shown = group.indices.slice(0, MAX_INDEX_BADGES)
+  return (
+    <EuiPanel hasShadow={false} hasBorder paddingSize="s" style={{ borderLeft: `4px solid ${group.primary ? '#BD271E' : '#F5A700'}` }}>
+      <EuiFlexGroup alignItems="center" gutterSize="s" responsive={false} wrap>
+        <EuiFlexItem grow={false}>
+          <EuiBadge color={color}>{group.primary ? 'PRIMARY' : 'REPLICA'}</EuiBadge>
+        </EuiFlexItem>
+        <EuiFlexItem grow={false}>
+          <EuiText size="s">
+            <strong>{group.shards}</strong> shard(s) in <strong>{group.indices.length}</strong> index(es) stay unassigned
+          </EuiText>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+      <EuiSpacer size="s" />
+      {group.why.map((w) => (
+        <div key={w.title} style={{ marginBottom: 8 }}>
+          <EuiText size="s">
+            <strong>Why:</strong> {w.title}
+          </EuiText>
+          {w.detail && (
+            <EuiText size="xs" color="subdued">
+              {w.detail}
+            </EuiText>
+          )}
+          {w.fix && (
+            <EuiText size="xs">
+              <strong>How to fix:</strong> {w.fix}
+            </EuiText>
+          )}
+        </div>
+      ))}
+      <EuiFlexGroup gutterSize="xs" wrap responsive={false} alignItems="center">
+        {shown.map(([index, count]) => (
+          <EuiFlexItem grow={false} key={index}>
+            <EuiBadge color="hollow">{count > 1 ? `${index} ×${count}` : index}</EuiBadge>
+          </EuiFlexItem>
+        ))}
+        {group.indices.length > shown.length && (
+          <EuiFlexItem grow={false}>
+            <EuiText size="xs" color="subdued">
+              … and {group.indices.length - shown.length} more
+            </EuiText>
+          </EuiFlexItem>
+        )}
+      </EuiFlexGroup>
+    </EuiPanel>
+  )
 }
 
 export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
@@ -474,21 +573,11 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
                 <h5>Still unassigned after allocation</h5>
               </EuiTitle>
               <EuiSpacer size="xs" />
-              <EuiBasicTable
-                tableCaption="Unassigned shards and why"
-                items={groupUnassigned(result.unassigned)}
-                itemId="key"
-                columns={[
-                  { name: 'Type', width: '90px', render: (g) => (g.primary ? <EuiBadge color="danger">primary</EuiBadge> : <EuiBadge color="warning">replica</EuiBadge>) },
-                  { field: 'shards', name: 'Shards', width: '80px' },
-                  { name: 'Why', render: (g) => g.why.map((w) => <div key={w}>{w}</div>) },
-                  {
-                    name: 'Indices',
-                    render: (g) =>
-                      `${g.indices.slice(0, 4).join(', ')}${g.indices.length > 4 ? ` … (+${g.indices.length - 4})` : ''}`
-                  }
-                ]}
-              />
+              {groupUnassigned(result.unassigned).map((g) => (
+                <div key={g.key} style={{ marginBottom: 8 }}>
+                  <UnassignedGroup group={g} />
+                </div>
+              ))}
             </>
           )}
 
