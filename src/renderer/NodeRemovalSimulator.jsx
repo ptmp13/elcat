@@ -12,6 +12,7 @@ import {
   EuiFlexItem,
   EuiFormRow,
   EuiHealth,
+  EuiIcon,
   EuiPanel,
   EuiSelect,
   EuiSpacer,
@@ -351,34 +352,57 @@ export default function NodeRemovalSimulator({ cluster, rows, attributes }) {
         </EuiFlexItem>
       </EuiFlexGroup>
       <EuiSpacer size="s" />
-      <EuiFlexGroup alignItems="center" gutterSize="s" responsive={false} wrap={false}>
-        <EuiFlexItem style={{ overflowX: 'auto', paddingBottom: 4 }}>
-          <div>
-            <EuiFilterGroup>
-              {nodes.map((n) => {
-                const isOff = offIds.includes(n.id)
-                return (
-                  <EuiFilterButton
-                    key={n.id}
-                    hasActiveFilters={isOff}
-                    isSelected={isOff}
-                    iconType={n.isMaster ? 'starFilled' : undefined}
-                    onClick={() => toggle(n.id)}
-                    aria-pressed={isOff}
-                  >
-                    {n.name}: {isOff ? 'Off' : 'On'}
-                  </EuiFilterButton>
-                )
-              })}
-            </EuiFilterGroup>
-          </div>
-        </EuiFlexItem>
-        <EuiFlexItem grow={false}>
-          <EuiButtonEmpty size="s" iconType="cross" isDisabled={offIds.length === 0} onClick={() => setOff([])}>
-            All on
-          </EuiButtonEmpty>
-        </EuiFlexItem>
-      </EuiFlexGroup>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 420 }}>
+        {nodes.map((n) => {
+          const isOff = offIds.includes(n.id)
+          return (
+            <EuiPanel
+              key={n.id}
+              hasShadow={false}
+              hasBorder
+              paddingSize="xs"
+              color={isOff ? 'danger' : 'plain'}
+              style={{ borderLeft: `4px solid ${isOff ? '#BD271E' : '#00BFB3'}` }}
+            >
+              <EuiFlexGroup alignItems="center" gutterSize="s" responsive={false}>
+                <EuiFlexItem>
+                  <EuiText size="s" color={isOff ? 'danger' : undefined}>
+                    <span style={isOff ? { textDecoration: 'line-through', opacity: 0.85 } : undefined}>
+                      {n.isMaster && <EuiIcon type="starFilled" size="s" style={{ marginRight: 4 }} />}
+                      <strong>{n.name}</strong>
+                    </span>
+                  </EuiText>
+                </EuiFlexItem>
+                <EuiFlexItem grow={false}>
+                  <EuiFilterGroup>
+                    <EuiFilterButton
+                      hasActiveFilters={!isOff}
+                      isSelected={!isOff}
+                      onClick={() => isOff && toggle(n.id)}
+                      aria-pressed={!isOff}
+                    >
+                      On
+                    </EuiFilterButton>
+                    <EuiFilterButton
+                      hasActiveFilters={isOff}
+                      isSelected={isOff}
+                      color="danger"
+                      onClick={() => !isOff && toggle(n.id)}
+                      aria-pressed={isOff}
+                    >
+                      Off
+                    </EuiFilterButton>
+                  </EuiFilterGroup>
+                </EuiFlexItem>
+              </EuiFlexGroup>
+            </EuiPanel>
+          )
+        })}
+      </div>
+      <EuiSpacer size="xs" />
+      <EuiButtonEmpty size="s" iconType="cross" isDisabled={offIds.length === 0} onClick={() => setOff([])}>
+        All on
+      </EuiButtonEmpty>
 
       {error && (
         <>
