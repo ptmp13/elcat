@@ -1253,6 +1253,75 @@ const SHARD_PRIMARY_COLOR = '#3B82F6'
 const SHARD_REPLICA_COLOR = '#14B8A6'
 const SHARD_UNASSIGNED_COLOR = '#F59E0B'
 const UNASSIGNED_NODE = 'unassigned'
+const SHARD_BLOCKED_COLOR = '#E7664C'
+
+const AWARENESS_SETTINGS_PATH =
+  '_cluster/settings?include_defaults=true&filter_path=*.cluster.routing.allocation.awareness'
+const NODE_ATTRS_PATH = '_nodes?filter_path=nodes.*.name,nodes.*.roles,nodes.*.attributes'
+
+const INDEX_LIMIT_KEY = 'index.routing.allocation.total_shards_per_node'
+const CLUSTER_LIMIT_KEY = 'cluster.routing.allocation.total_shards_per_node'
+const CLUSTER_LIMIT_PATH = `_cluster/settings?include_defaults=true&filter_path=*.${CLUSTER_LIMIT_KEY}`
+const SHARDS_PER_NODE_PATH = '_cat/allocation?format=json&h=node,shards'
+
+// -1 / missing = unlimited -> null
+const parseLimit = (v) => {
+  if (v == null || v === '') return null
+  const n = Number(v)
+  return Number.isNaN(n) || n < 0 ? null : n
+}
+
+// GET <index>/_settings/<key>?flat_settings -> number | null (explicit setting wins over defaults)
+function parseIndexLimit(res) {
+  const entry = res && Object.values(res)[0]
+  if (!entry) return null
+  const own = parseLimit(entry.settings && entry.settings[INDEX_LIMIT_KEY])
+  return own != null ? own : parseLimit(entry.defaults && entry.defaults[INDEX_LIMIT_KEY])
+}
+
+// GET _cluster/settings -> number | null (transient > persistent > defaults)
+function parseClusterLimit(res) {
+  for (const k of ['transient', 'persistent', 'defaults']) {
+    let o = res && res[k]
+    for (const p of ['cluster', 'routing', 'allocation', 'total_shards_per_node']) o = o != null ? o[p] : o
+    if (o != null && o !== '') return parseLimit(o)
+  }
+  return null
+}
+
+const toStringList = (v) =>
+  (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map((x) => String(x).trim()).filter(Boolean)
+
+// GET _cluster/settings -> { attrs: ['zone'], force: { zone: ['a', 'b'] } }
+// precedence: transient > persistent > defaults (elasticsearch.yml)
+function parseAwareness(res) {
+  const sections = ['transient', 'persistent', 'defaults']
+    .map((k) => {
+      let o = res && res[k]
+      for (const p of ['cluster', 'routing', 'allocation', 'awareness']) o = o && o[p]
+      return o
+    })
+    .filter(Boolean)
+  let attrs = []
+  for (const s of sections) {
+    const l = toStringList(s.attributes)
+    if (l.length) {
+      attrs = l
+      break
+    }
+  }
+  const force = {}
+  attrs.forEach((attr) => {
+    for (const s of sections) {
+      const l = toStringList(s.force && s.force[attr] && s.force[attr].values)
+      if (l.length) {
+        force[attr] = l
+        break
+      }
+    }
+  })
+  return { attrs, force }
+}
 
 // Shard chip: the shard number, coloured by primary / replica
 function ShardChip({ shard, selected, dimmed, onClick }) {
@@ -1303,6 +1372,8 @@ function ShardMap({ cluster, name }) {
   const [error, setError] = useState(null)
   const [selected, setSelected] = useState(null)
   const [view, setView] = useState('matrix') // matrix | cards
+  const [aware, setAware] = useState(null) // { attrs, force, nodes } or null when awareness is not configured
+  const [limits, setLimits] = useState(null) // { index, cluster, totals } - null limit = unlimited
 
   useEffect(() => {
     let cancelled = false
@@ -1333,6 +1404,58 @@ function ShardMap({ cluster, name }) {
     }
   }, [cluster, name])
 
+  // allocation awareness is optional: the shard map works without it
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const { attrs, force } = parseAwareness(await window.elcat.get(cluster, AWARENESS_SETTINGS_PATH))
+        if (!attrs.length) {
+          if (!cancelled) setAware(null)
+          return
+        }
+        const res = await window.elcat.get(cluster, NODE_ATTRS_PATH)
+        const all = Object.entries((res && res.nodes) || {}).map(([id, n]) => ({
+          id,
+          name: n.name || id,
+          roles: n.roles || [],
+          attributes: n.attributes || {}
+        }))
+        const data = all.filter((n) => n.roles.some((r) => r === 'data' || r.startsWith('data_')))
+        if (!cancelled) setAware({ attrs, force, nodes: data.length ? data : all })
+      } catch (e) {
+        if (!cancelled) setAware(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [cluster])
+
+  // total_shards_per_node limits are optional too
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const [idxRes, clRes, alloc] = await Promise.all([
+        window.elcat
+          .get(cluster, `${enc(name)}/_settings/${INDEX_LIMIT_KEY}?include_defaults=true&flat_settings=true`)
+          .catch(() => null),
+        window.elcat.get(cluster, CLUSTER_LIMIT_PATH).catch(() => null),
+        window.elcat.get(cluster, SHARDS_PER_NODE_PATH).catch(() => null)
+      ])
+      if (cancelled) return
+      const totals = {}
+      ;(Array.isArray(alloc) ? alloc : []).forEach((a) => {
+        const n = numOrNull(a.shards)
+        if (a.node && n != null) totals[a.node] = n
+      })
+      setLimits({ index: parseIndexLimit(idxRes), cluster: parseClusterLimit(clRes), totals })
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [cluster, name])
+
   const byNode = useMemo(() => {
     const map = new Map()
     ;(shards || []).forEach((s) => {
@@ -1340,13 +1463,17 @@ function ShardMap({ cluster, name }) {
       if (!map.has(key)) map.set(key, [])
       map.get(key).push(s)
     })
+    // with awareness enabled also show data nodes that hold no shard of this index
+    if (aware) aware.nodes.forEach((n) => map.has(n.name) || map.set(n.name, []))
+    // same for the cluster-wide per node limit, where empty nodes may be full with other indices
+    if (limits && limits.cluster != null) Object.keys(limits.totals).forEach((n) => map.has(n) || map.set(n, []))
     map.forEach((list) => list.sort((a, b) => a.shard - b.shard || (a.prirep < b.prirep ? 1 : -1)))
     return [...map.entries()].sort(([a], [b]) => {
       if (a === UNASSIGNED_NODE) return 1
       if (b === UNASSIGNED_NODE) return -1
       return a.localeCompare(b)
     })
-  }, [shards])
+  }, [shards, aware, limits])
 
   if (error) return <EsError message={error} />
   if (!shards) return <EuiLoadingSpinner size="m" />
@@ -1354,6 +1481,62 @@ function ShardMap({ cluster, name }) {
 
   const copies = selected == null ? [] : shards.filter((s) => s.shard === selected)
   const nodesWithCopies = new Set(copies.map((s) => s.node || UNASSIGNED_NODE))
+
+  // Allocation awareness: nodes that cannot take another copy of the selected shard.
+  // Mirrors AwarenessAllocationDecider: a value of an awareness attribute may hold at most
+  // ceil(copies / number of values) copies; nodes without the attribute are rejected.
+  const awareNode = (node) => (aware ? aware.nodes.find((n) => n.name === node) : null)
+  const attrText = (node) => {
+    const n = awareNode(node)
+    if (!n) return ''
+    return aware.attrs.map((a) => `${a}=${n.attributes[a] != null ? n.attributes[a] : '?'}`).join(' · ')
+  }
+  const blocked = new Map() // node name -> reason
+  if (aware && selected != null) {
+    const total = copies.length
+    aware.attrs.forEach((attr) => {
+      const values = new Set(aware.force[attr] || [])
+      aware.nodes.forEach((n) => n.attributes[attr] != null && values.add(String(n.attributes[attr])))
+      if (!values.size) return
+      const max = Math.ceil(total / values.size)
+      const counts = {}
+      copies.forEach((s) => {
+        const n = awareNode(s.node)
+        const v = n && n.attributes[attr]
+        if (v != null) counts[v] = (counts[v] || 0) + 1
+      })
+      aware.nodes.forEach((n) => {
+        if (nodesWithCopies.has(n.name)) return
+        const v = n.attributes[attr]
+        let reason = null
+        if (v == null) reason = `node has no "${attr}" attribute`
+        else if ((counts[v] || 0) >= max)
+          reason = `${attr}=${v} already holds ${counts[v] || 0} of ${total} cop${total === 1 ? 'y' : 'ies'} (max ${max} per ${attr})`
+        if (reason) blocked.set(n.name, blocked.has(n.name) ? `${blocked.get(n.name)}; ${reason}` : reason)
+      })
+    })
+  }
+  // total_shards_per_node: nodes that are already full for this index / for the whole cluster
+  const indexLimit = limits ? limits.index : null
+  const clusterLimit = limits ? limits.cluster : null
+  if (selected != null && limits) {
+    const addBlock = (node, reason) => blocked.set(node, blocked.has(node) ? `${blocked.get(node)}; ${reason}` : reason)
+    byNode.forEach(([node, list]) => {
+      if (node === UNASSIGNED_NODE || nodesWithCopies.has(node)) return
+      if (indexLimit != null && list.length >= indexLimit)
+        addBlock(node, `${INDEX_LIMIT_KEY}=${indexLimit}: node already holds ${list.length} shard(s) of this index`)
+      const t = limits.totals[node]
+      if (clusterLimit != null && t != null && t >= clusterLimit)
+        addBlock(node, `${CLUSTER_LIMIT_KEY}=${clusterLimit}: node already holds ${t} shard(s) in total`)
+    })
+  }
+  const blockers = [
+    aware ? `awareness (${aware.attrs.join(', ')})` : null,
+    indexLimit != null ? 'index shards per node limit' : null,
+    clusterLimit != null ? 'cluster shards per node limit' : null
+  ].filter(Boolean)
+  const isBlocked = (node) => blocked.has(node)
+  const blockedNodes = [...blocked.keys()].sort()
 
   const legend = (color, label, filled) => (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 16 }}>
@@ -1389,24 +1572,29 @@ function ShardMap({ cluster, name }) {
         {byNode.map(([node, list]) => {
           const isUnassigned = node === UNASSIGNED_NODE
           const hit = nodesWithCopies.has(node)
+          const blk = isBlocked(node)
           return (
             <div
               key={node}
-              title={`${node}: ${list.length} shard${list.length === 1 ? '' : 's'}`}
+              title={`${node}: ${list.length} shard${list.length === 1 ? '' : 's'}${
+                blk ? `\n\u26d4 cannot take shard ${selected}: ${blocked.get(node)}` : ''
+              }`}
               style={{
                 textAlign: 'center',
                 padding: '4px 6px',
                 fontSize: 12,
                 fontWeight: 600,
                 wordBreak: 'break-all',
-                color: isUnassigned ? SHARD_UNASSIGNED_COLOR : undefined,
-                borderBottom: `2px solid ${hit ? SHARD_PRIMARY_COLOR : '#8884'}`,
-                opacity: selected != null && !hit ? 0.35 : 1,
+                color: isUnassigned ? SHARD_UNASSIGNED_COLOR : blk ? SHARD_BLOCKED_COLOR : undefined,
+                borderBottom: `2px ${blk ? 'dashed' : 'solid'} ${blk ? SHARD_BLOCKED_COLOR : hit ? SHARD_PRIMARY_COLOR : '#8884'}`,
+                opacity: selected != null && !hit && !blk ? 0.35 : 1,
                 transition: 'opacity 0.2s, border-color 0.2s'
               }}
             >
+              {blk ? '\u26d4 ' : ''}
               {node}
               <div style={{ fontSize: 10, fontWeight: 400, opacity: 0.7 }}>{list.length} shards</div>
+              {attrText(node) && <div style={{ fontSize: 10, fontWeight: 400, opacity: 0.7 }}>{attrText(node)}</div>}
             </div>
           )
         })}
@@ -1464,9 +1652,29 @@ function ShardMap({ cluster, name }) {
                     }}
                   >
                     {cell.length === 0 ? (
-                      <span style={{ width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.25 }}>
-                        ·
-                      </span>
+                      isSel && isBlocked(node) ? (
+                        <span
+                          title={`cannot take shard ${n}: ${blocked.get(node)}`}
+                          style={{
+                            width: 28,
+                            height: 28,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderRadius: '50%',
+                            border: `2px dashed ${SHARD_BLOCKED_COLOR}`,
+                            color: SHARD_BLOCKED_COLOR,
+                            fontSize: 13,
+                            fontWeight: 700
+                          }}
+                        >
+                          ✕
+                        </span>
+                      ) : (
+                        <span style={{ width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.25 }}>
+                          ·
+                        </span>
+                      )
                     ) : (
                       cell.map((s) => {
                         const isPrimary = s.prirep === 'p'
@@ -1522,11 +1730,56 @@ function ShardMap({ cluster, name }) {
         ]}
       />
       <EuiSpacer size="s" />
+      {limits && (
+        <>
+          <EuiText size="xs">
+            <strong>Shards per node limits</strong>
+          </EuiText>
+          <EuiSpacer size="xs" />
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <EuiToolTip content={`${INDEX_LIMIT_KEY} (index setting)`}>
+              <EuiBadge color={indexLimit != null ? 'warning' : 'hollow'}>
+                index: {indexLimit != null ? indexLimit : 'unlimited'}
+              </EuiBadge>
+            </EuiToolTip>
+            <EuiToolTip content={`${CLUSTER_LIMIT_KEY} (cluster setting)`}>
+              <EuiBadge color={clusterLimit != null ? 'warning' : 'hollow'}>
+                cluster: {clusterLimit != null ? clusterLimit : 'unlimited'}
+              </EuiBadge>
+            </EuiToolTip>
+            {(indexLimit != null || clusterLimit != null) &&
+              byNode
+                .filter(([node]) => node !== UNASSIGNED_NODE)
+                .map(([node, list]) => {
+                  const total = limits.totals[node]
+                  const idxFull = indexLimit != null && list.length >= indexLimit
+                  const clFull = clusterLimit != null && total != null && total >= clusterLimit
+                  return (
+                    <EuiBadge
+                      key={node}
+                      color={idxFull || clFull ? 'danger' : 'hollow'}
+                      title={`${node}: ${list.length} shard(s) of this index${total != null ? `, ${total} in total` : ''}`}
+                    >
+                      {node}: {list.length}
+                      {indexLimit != null ? `/${indexLimit}` : ''} idx
+                      {total != null ? ` \u00b7 ${total}${clusterLimit != null ? `/${clusterLimit}` : ''} all` : ''}
+                    </EuiBadge>
+                  )
+                })}
+          </div>
+          <EuiSpacer size="s" />
+        </>
+      )}
       <EuiText size="xs" color="subdued">
         {legend(SHARD_PRIMARY_COLOR, 'primary', true)}
         {legend(SHARD_REPLICA_COLOR, 'replica', false)}
         {legend(SHARD_UNASSIGNED_COLOR, 'unassigned', false)}
         <span>dashed border = not STARTED</span>
+        {blockers.length > 0 && (
+          <span style={{ marginLeft: 16, color: SHARD_BLOCKED_COLOR }}>
+            ⛔ = {blockers.join(' / ')} forbids another copy
+          </span>
+        )}
         <span style={{ marginLeft: 16 }}>
           {selected == null
             ? 'Click a shard number to see where its copies live.'
@@ -1535,6 +1788,16 @@ function ShardMap({ cluster, name }) {
               }. Click it again to reset.`}
         </span>
       </EuiText>
+      {selected != null && blockers.length > 0 && (
+        <>
+          <EuiSpacer size="xs" />
+          <EuiText size="xs" style={{ color: blockedNodes.length ? SHARD_BLOCKED_COLOR : undefined }}>
+            {blockedNodes.length
+              ? `⛔ ${blockers.join(' / ')}: shard ${selected} cannot be placed on ${blockedNodes.join(', ')} (hover a node for the reason).`
+              : `${blockers.join(' / ')}: no node is blocked for another copy of shard ${selected}.`}
+          </EuiText>
+        </>
+      )}
       <EuiSpacer size="s" />
       {view === 'matrix' ? (
         matrix
@@ -1543,26 +1806,41 @@ function ShardMap({ cluster, name }) {
         {byNode.map(([node, list]) => {
           const isUnassigned = node === UNASSIGNED_NODE
           const hit = nodesWithCopies.has(node)
+          const blk = isBlocked(node)
           return (
             <div
               key={node}
+              title={blk ? `cannot take shard ${selected}: ${blocked.get(node)}` : undefined}
               style={{
                 flex: '1 1 240px',
                 maxWidth: 520,
                 padding: '10px 12px',
                 borderRadius: 8,
-                border: `1px solid ${isUnassigned ? SHARD_UNASSIGNED_COLOR : '#8884'}`,
-                background: hit ? '#8881' : 'transparent',
+                border: `1px ${blk ? 'dashed' : 'solid'} ${blk ? SHARD_BLOCKED_COLOR : isUnassigned ? SHARD_UNASSIGNED_COLOR : '#8884'}`,
+                background: blk ? `${SHARD_BLOCKED_COLOR}14` : hit ? '#8881' : 'transparent',
                 transition: 'background 0.2s'
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                <EuiIcon type={isUnassigned ? 'warning' : 'storage'} color={isUnassigned ? 'warning' : 'subdued'} />
-                <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>{node}</strong>
+                <EuiIcon
+                  type={blk ? 'cross' : isUnassigned ? 'warning' : 'storage'}
+                  color={blk ? 'danger' : isUnassigned ? 'warning' : 'subdued'}
+                />
+                <strong style={{ fontSize: 13, wordBreak: 'break-all', color: blk ? SHARD_BLOCKED_COLOR : undefined }}>{node}</strong>
+                {attrText(node) && (
+                  <EuiText size="xs" color="subdued">
+                    {attrText(node)}
+                  </EuiText>
+                )}
                 <EuiBadge color="hollow" style={{ marginLeft: 'auto' }}>
                   {list.length}
                 </EuiBadge>
               </div>
+              {blk && (
+                <EuiText size="xs" style={{ color: SHARD_BLOCKED_COLOR, marginBottom: 8 }}>
+                  ⛔ cannot take shard {selected}: {blocked.get(node)}
+                </EuiText>
+              )}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {list.map((s) => (
                   <ShardChip

@@ -13,6 +13,7 @@ import {
   EuiFlyout,
   EuiFlyoutBody,
   EuiFlyoutHeader,
+  EuiGlobalToastList,
   EuiHealth,
   EuiIcon,
   EuiInMemoryTable,
@@ -827,6 +828,90 @@ function SectionTab({ rows, scope, sectionKey, title, onOpen, loading }) {
   )
 }
 
+// List of all indices with a button that clears the caches of one index: POST <index>/_cache/clear
+function IndicesListTab({ rows, cluster, onOpen, loading }) {
+  const [clearing, setClearing] = useState(null)
+  const [toasts, setToasts] = useState([])
+  const addToast = (color, title, text) =>
+    setToasts((t) => [...t, { id: `${Date.now()}-${t.length}`, color, title, text }])
+
+  const clearCache = useCallback(
+    async (index) => {
+      setClearing(index)
+      const path = `${encodeURIComponent(index)}/_cache/clear`
+      try {
+        await window.elcat.post(cluster.name, path)
+        addToast('success', 'Cache cleared', `POST ${path} succeeded.`)
+      } catch (e) {
+        addToast('danger', `Failed to clear cache of ${index}`, e.message)
+      } finally {
+        setClearing(null)
+      }
+    },
+    [cluster.name]
+  )
+
+  const columns = useMemo(
+    () => [
+      {
+        field: 'index',
+        name: 'Index',
+        sortable: true,
+        render: (v) => <EuiLink onClick={() => onOpen(v)}>{v}</EuiLink>
+      },
+      {
+        field: 'health',
+        name: 'Health',
+        sortable: true,
+        render: (v) => (v ? <EuiHealth color={HEALTH_COLORS[v] || 'subdued'}>{v}</EuiHealth> : '-')
+      },
+      { field: 'status', name: 'Status', sortable: true },
+      { field: 'docs', name: 'Documents', sortable: true, dataType: 'number', render: formatNumber },
+      { field: 'size', name: 'Size', sortable: true, dataType: 'number', render: formatBytes },
+      { field: 'queryCache', name: 'Query cache', sortable: true, dataType: 'number', render: formatBytes },
+      { field: 'requestCache', name: 'Request cache', sortable: true, dataType: 'number', render: formatBytes },
+      { field: 'fielddata', name: 'Fielddata', sortable: true, dataType: 'number', render: formatBytes },
+      {
+        name: 'Actions',
+        width: '160px',
+        render: (row) => (
+          <EuiButton
+            size="s"
+            iconType="eraser"
+            isLoading={clearing === row.index}
+            isDisabled={clearing != null && clearing !== row.index}
+            onClick={() => clearCache(row.index)}
+          >
+            Clear cache
+          </EuiButton>
+        )
+      }
+    ],
+    [onOpen, clearing, clearCache]
+  )
+
+  return (
+    <>
+      <EuiInMemoryTable
+        tableCaption="All indices"
+        items={rows}
+        itemId="index"
+        columns={columns}
+        search={{ box: { incremental: true, placeholder: 'Search indices…' } }}
+        sorting={{ sort: { field: 'index', direction: 'asc' } }}
+        pagination={{ initialPageSize: 25, pageSizeOptions: [10, 25, 50, 100] }}
+        loading={loading && rows.length === 0}
+        message={loading ? 'Loading…' : 'No indices found'}
+      />
+      <EuiGlobalToastList
+        toasts={toasts}
+        dismissToast={(toast) => setToasts((t) => t.filter((x) => x.id !== toast.id))}
+        toastLifeTimeMs={6000}
+      />
+    </>
+  )
+}
+
 const PAGE_SCOPE_OPTIONS = [
   { id: 'total', label: 'Total (primaries + replicas)' },
   { id: 'primaries', label: 'Show only primaries' }
@@ -871,6 +956,7 @@ export default function Indices({ cluster }) {
 
   const selectedRow = selected && rows.find((r) => r.index === selected)
   const activeSection = sections.find(([key]) => key === tab)
+  const showList = tab === 'list'
 
   return (
     <>
@@ -921,8 +1007,11 @@ export default function Indices({ cluster }) {
         <Summary rows={rows} loading={loading} scope={scope} />
         <EuiSpacer />
         <EuiTabs>
-          <EuiTab isSelected={!activeSection} onClick={() => setTab('overview')}>
+          <EuiTab isSelected={!activeSection && !showList} onClick={() => setTab('overview')}>
             Overview
+          </EuiTab>
+          <EuiTab isSelected={showList} onClick={() => setTab('list')}>
+            Indices
           </EuiTab>
           {sections.map(([key, title]) => (
             <EuiTab key={key} isSelected={activeSection && activeSection[0] === key} onClick={() => setTab(key)}>
@@ -931,7 +1020,9 @@ export default function Indices({ cluster }) {
           ))}
         </EuiTabs>
         <EuiSpacer />
-        {activeSection ? (
+        {showList ? (
+          <IndicesListTab rows={rows} cluster={cluster} onOpen={setSelected} loading={loading} />
+        ) : activeSection ? (
           <SectionTab
             key={`${scope}/${activeSection[0]}`}
             rows={rows}
