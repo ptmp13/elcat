@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   EuiBadge,
+  EuiBasicTable,
   EuiButton,
   EuiButtonEmpty,
   EuiCallOut,
@@ -24,6 +25,7 @@ const REFRESH_INTERVAL_MS = 5000
 const ROUTING_TABLE_PATH = '_cluster/state/routing_table'
 const NODES_PATH = '_nodes?filter_path=nodes.*.name,nodes.*.ip,nodes.*.roles'
 const SHARD_SIZES_PATH = '_cat/shards?format=json&bytes=b&h=index,shard,prirep,id,store'
+const ALLOCATION_PATH = '_cat/allocation?format=json&bytes=b&h=node,disk.avail,disk.percent'
 const REROUTE_PATH = '_cluster/reroute'
 const UNASSIGNED = '(unassigned)'
 
@@ -47,6 +49,18 @@ function shardSizes(response) {
     if (s.store == null || s.store === '' || !s.id) return
     const bytes = Number(s.store)
     if (!Number.isNaN(bytes)) map[`${s.index}/${s.shard}/${s.prirep}/${s.id}`] = bytes
+  })
+  return map
+}
+
+// _cat/allocation -> { '<nodeName>': { avail: bytes, percent } }
+function diskByNode(response) {
+  const map = {}
+  ;(Array.isArray(response) ? response : []).forEach((a) => {
+    if (!a.node || a.node === 'UNASSIGNED') return
+    const avail = a['disk.avail'] == null || a['disk.avail'] === '' ? null : Number(a['disk.avail'])
+    const percent = a['disk.percent'] == null || a['disk.percent'] === '' ? null : Number(a['disk.percent'])
+    map[a.node] = { avail: Number.isNaN(avail) ? null : avail, percent: Number.isNaN(percent) ? null : percent }
   })
   return map
 }
@@ -171,11 +185,69 @@ const shardColumns = [
 ]
 
 // Data nodes first choice for a shard move; falls back to all nodes when no role information is available.
-function moveTargets(nodes, row) {
+// Every target carries the info that decides whether the shard can go there: other copies of the shard and free disk.
+function moveTargets(nodes, row, rows, disk) {
   const all = Object.values(nodes).filter((n) => n.name !== row.node)
   const data = all.filter((n) => n.roles.some((r) => r === 'data' || r.startsWith('data_')))
-  return (data.length ? data : all).map((n) => n.name).sort()
+  const copyByNode = {}
+  rows.forEach((r) => {
+    if (r !== row && r.index === row.index && r.shard === row.shard && r.node) copyByNode[r.node] = r
+  })
+  return (data.length ? data : all)
+    .map((n) => {
+      const copy = copyByNode[n.name] || null
+      const d = disk[n.name] || {}
+      const avail = d.avail == null ? null : d.avail
+      return {
+        id: n.id,
+        node: n.name,
+        copy,
+        diskAvailable: avail,
+        diskPercent: d.percent == null ? null : d.percent,
+        enoughSpace: avail == null || row.size == null ? null : avail > row.size,
+        canMove: !copy
+      }
+    })
+    .sort((a, b) => Number(b.canMove) - Number(a.canMove) || (b.diskAvailable || 0) - (a.diskAvailable || 0))
 }
+
+// the other copies (primary and replicas) of the same shard
+const otherCopies = (row, rows) =>
+  rows
+    .filter((r) => r !== row && r.index === row.index && r.shard === row.shard)
+    .sort((a, b) => (a.prirep === b.prirep ? 0 : a.prirep === 'p' ? -1 : 1))
+
+const candidateColumns = [
+  { field: 'node', name: 'Node' },
+  {
+    name: 'Copy of this shard',
+    render: (c) =>
+      c.copy ? (
+        <EuiBadge color="danger">
+          has {c.copy.prirep === 'p' ? 'primary' : 'replica'} ({c.copy.state})
+        </EuiBadge>
+      ) : (
+        <EuiBadge color="success">none</EuiBadge>
+      )
+  },
+  {
+    name: 'Disk free',
+    render: (c) =>
+      c.diskAvailable == null ? (
+        '-'
+      ) : (
+        <span>
+          {formatBytes(c.diskAvailable)}
+          {c.diskPercent != null ? ` (${c.diskPercent}% used)` : ''}
+          {c.enoughSpace === false && <EuiBadge color="warning">too small</EuiBadge>}
+        </span>
+      )
+  },
+  {
+    name: 'Can move here',
+    render: (c) => (c.canMove ? 'yes' : 'no (node already holds a copy)')
+  }
+]
 
 const moveBody = (row, toNode) => ({
   commands: [{ move: { index: row.index, shard: row.shard, from_node: row.node, to_node: toNode } }]
@@ -188,6 +260,7 @@ export default function Shards({ cluster }) {
   const [toasts, setToasts] = useState([])
   const [rows, setRows] = useState([])
   const [nodes, setNodes] = useState({})
+  const [disk, setDisk] = useState({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
@@ -208,7 +281,8 @@ export default function Shards({ cluster }) {
               aria-label={`Move shard ${row.shard} of ${row.index} to another node`}
               onClick={() => {
                 setMoving(row)
-                setToNode(moveTargets(nodes, row)[0] || '')
+                const first = moveTargets(nodes, row, rows, disk).find((c) => c.canMove)
+                setToNode(first ? first.node : '')
               }}
             >
               Move
@@ -216,20 +290,22 @@ export default function Shards({ cluster }) {
           ) : null
       }
     ],
-    [nodes]
+    [nodes, rows, disk]
   )
   const shardCols = useColumnsPicker('elcat.shards.columns', columnsWithActions, ['index'])
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [routing, nodesRes, sizesRes] = await Promise.all([
+      const [routing, nodesRes, sizesRes, allocRes] = await Promise.all([
         window.elcat.get(cluster.name, ROUTING_TABLE_PATH),
         window.elcat.get(cluster.name, NODES_PATH),
-        window.elcat.get(cluster.name, SHARD_SIZES_PATH).catch(() => null)
+        window.elcat.get(cluster.name, SHARD_SIZES_PATH).catch(() => null),
+        window.elcat.get(cluster.name, ALLOCATION_PATH).catch(() => null)
       ])
       const byId = nodesById(nodesRes)
       setNodes(byId)
+      setDisk(diskByNode(allocRes))
       setRows(flattenRoutingTable(routing, byId, shardSizes(sizesRes)))
       setError(null)
     } catch (e) {
@@ -281,7 +357,8 @@ export default function Shards({ cluster }) {
     }
   }
 
-  const targets = moving ? moveTargets(nodes, moving) : []
+  const targets = useMemo(() => (moving ? moveTargets(nodes, moving, rows, disk) : []), [moving, nodes, rows, disk])
+  const copies = useMemo(() => (moving ? otherCopies(moving, rows) : []), [moving, rows])
 
   const nodeStats = useMemo(() => countByNode(rows, nodes), [rows, nodes])
   const noReplicaRows = useMemo(() => primariesWithoutReplica(rows), [rows])
@@ -403,11 +480,41 @@ export default function Shards({ cluster }) {
           buttonColor="warning"
           isLoading={applying}
           confirmButtonDisabled={!toNode}
+          style={{ width: 800 }}
         >
+          <p>
+            {moving.prirep === 'p' ? 'primary' : 'replica'} shard, {formatBytes(moving.size)} on <strong>{moving.node}</strong>
+          </p>
+          <EuiSpacer size="xs" />
+          <p>
+            Other copies:{' '}
+            {copies.length === 0 ? (
+              <EuiBadge color="warning">no other copy</EuiBadge>
+            ) : (
+              copies.map((c) => (
+                <EuiBadge key={c.key} color={STATE_COLORS[c.state] || 'default'}>
+                  {c.node || UNASSIGNED} · {c.prirep === 'p' ? 'P' : 'R'} · {c.state}
+                </EuiBadge>
+              ))
+            )}
+          </p>
+          <EuiSpacer size="s" />
+          <EuiBasicTable
+            tableCaption="Nodes the shard can be moved to"
+            items={targets}
+            itemId="id"
+            columns={candidateColumns}
+            rowProps={(c) => ({ style: c.canMove ? undefined : { opacity: 0.55 } })}
+          />
+          <EuiSpacer size="s" />
           <EuiFormRow label="Target node" fullWidth>
             <EuiSelect
               fullWidth
-              options={targets.map((n) => ({ value: n, text: n }))}
+              options={targets.map((c) => ({
+                value: c.node,
+                text: c.canMove ? c.node : `${c.node} (already holds a copy)`,
+                disabled: !c.canMove
+              }))}
               value={toNode}
               onChange={(e) => setToNode(e.target.value)}
               hasNoInitialSelection={!toNode}

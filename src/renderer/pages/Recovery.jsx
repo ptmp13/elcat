@@ -806,6 +806,8 @@ export default function Recovery({ cluster }) {
           </EuiFlexItem>
         </EuiFlexGroup>
         <EuiSpacer />
+        <ProgressChart rows={activeRows} />
+        <EuiSpacer />
         <TimeSeriesChart
           title="Recovery speed (all active recoveries)"
           series={[{ label: 'bytes', color: '#54B399', values: history.map((p) => p.bytes) }]}
@@ -832,8 +834,6 @@ export default function Recovery({ cluster }) {
           times={history.map((p) => p.time)}
           emptyText="Enable auto refresh to collect samples."
         />
-        <EuiSpacer />
-        <ProgressChart rows={activeRows} />
         <EuiSpacer size="xl" />
         <EuiTitle size="s">
           <h3>Shards that need recovery</h3>

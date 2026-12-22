@@ -1,20 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  EuiAccordion,
   EuiButton,
   EuiBadge,
+  EuiBasicTable,
+  EuiButtonEmpty,
   EuiButtonIcon,
   EuiCallOut,
+  EuiCodeBlock,
+  EuiConfirmModal,
   EuiFlexGrid,
   EuiFlexGroup,
   EuiFlexItem,
   EuiFlyout,
   EuiFlyoutBody,
   EuiFlyoutHeader,
+  EuiFormRow,
+  EuiGlobalToastList,
   EuiIcon,
   EuiInMemoryTable,
   EuiPageTemplate,
   EuiPanel,
   EuiProgress,
+  EuiSelect,
   EuiSpacer,
   EuiStat,
   EuiSwitch,
@@ -23,6 +31,7 @@ import {
   EuiToolTip
 } from '@elastic/eui'
 import { useColumnsPicker } from '../ColumnsPicker'
+import { EsError } from '../EsError'
 import AnimatedProgress from '../AnimatedProgress'
 
 const REFRESH_INTERVAL_MS = 5000
@@ -39,7 +48,18 @@ const ATTRS_PATH = '_cat/nodeattrs?format=json&h=node,id,host,ip,port,attr,value
 const ROUTING_PATH =
   '_cluster/state/routing_table?filter_path=routing_table.indices.*.shards.*.node,routing_table.indices.*.shards.*.primary'
 
+const SHARDS_PATH = '_cat/shards?format=json&bytes=b&h=index,shard,prirep,state,store,id,node'
 
+const DATA_STREAMS_PATH = '_data_stream?filter_path=data_streams.name,data_streams.indices.index_name'
+
+const REROUTE_PATH = '_cluster/reroute'
+
+const STATE_COLORS = {
+  STARTED: 'success',
+  INITIALIZING: 'warning',
+  RELOCATING: 'primary',
+  UNASSIGNED: 'danger'
+}
 
 function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) return '-'
@@ -421,6 +441,388 @@ const SERIALIZED_BYTES_SERIES = [
   { field: 'serDiffBytes', label: 'diffs', color: '#6092C0' }
 ]
 
+// backing index of a data stream: .ds-<name>-<yyyy.MM.dd>-<generation> (.fs- for the failure store)
+const BACKING_INDEX = /^\.(?:ds|fs)-(.+)-\d{4}\.\d{2}\.\d{2}-\d+$/
+
+// _data_stream -> { <backing index>: <data stream> }
+function mapDataStreams(response) {
+  const map = {}
+  ;((response && response.data_streams) || []).forEach((ds) => {
+    ;(ds.indices || []).forEach((i) => {
+      map[i.index_name] = ds.name
+    })
+  })
+  return map
+}
+
+const dataStreamOf = (index, map) => map[index] || (BACKING_INDEX.exec(index) || [])[1] || null
+
+const isDataNode = (n) => (n.roles || []).some((r) => r === 'data' || r.startsWith('data_'))
+
+const moveBody = (item, fromNode, toNode) => ({
+  commands: [{ move: { index: item.index, shard: item.shard, from_node: fromNode, to_node: toNode } }]
+})
+
+function DiskUsage({ cluster, row, nodeRows }) {
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+  const [shards, setShards] = useState(null)
+  const [grouped, setGrouped] = useState(false)
+  const [moving, setMoving] = useState(null) // the shard item to move
+  const [toNode, setToNode] = useState('')
+  const [applying, setApplying] = useState(false)
+  const [toasts, setToasts] = useState([])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const [res, streams] = await Promise.all([
+        window.elcat.get(cluster.name, SHARDS_PATH),
+        // data streams are optional: without them the name is derived from the backing index name
+        window.elcat.get(cluster.name, DATA_STREAMS_PATH).catch(() => null)
+      ])
+      const map = mapDataStreams(streams)
+      const all = Array.isArray(res) ? res : []
+      // every copy (primary and replicas) of a shard, to see where the shard can be moved
+      const copiesOf = {}
+      all.forEach((s) => {
+        const k = `${s.index}/${s.shard}`
+        ;(copiesOf[k] || (copiesOf[k] = [])).push(s)
+      })
+      const items = all
+        .filter((s) => s.id === row.id)
+        .map((s) => {
+          const store = s.store == null || s.store === '' ? null : Number(s.store)
+          const copies = (copiesOf[`${s.index}/${s.shard}`] || [])
+            .filter((c) => c !== s)
+            .map((c) => ({
+              id: c.id || null,
+              node: c.node || null,
+              type: c.prirep === 'p' ? 'primary' : 'replica',
+              state: c.state
+            }))
+            .sort((a, b) => (a.type === b.type ? 0 : a.type === 'primary' ? -1 : 1))
+          return {
+            key: `${s.index}:${s.shard}:${s.prirep}`,
+            dataStream: dataStreamOf(s.index, map),
+            index: s.index,
+            shard: Number(s.shard),
+            type: s.prirep === 'p' ? 'primary' : s.prirep === 'r' ? 'replica' : s.prirep,
+            state: s.state,
+            size: Number.isNaN(store) ? null : store,
+            indices: 1,
+            copies,
+            copiesText: copies.map((c) => `${c.node || 'unassigned'} ${c.type} ${c.state}`).join(', ')
+          }
+        })
+      setShards(items)
+      setError(null)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }, [cluster.name, row.id])
+
+  const onToggle = (isOpen) => {
+    if (isOpen) load()
+  }
+
+  const addToast = (color, title, text, toastLifeTimeMs) =>
+    setToasts((t) => [...t, { id: `${Date.now()}-${t.length}`, color, title, text, toastLifeTimeMs }])
+
+  const moveShard = async () => {
+    const body = moveBody(moving, row.node, toNode)
+    setApplying(true)
+    try {
+      await window.elcat.post(cluster.name, REROUTE_PATH, body)
+      addToast('success', 'Shard move scheduled', `${moving.index} [${moving.shard}]: ${row.node} → ${toNode}`)
+    } catch (e) {
+      addToast('danger', 'Failed to move shard', <EsError message={e.message} />, 30000)
+    } finally {
+      setApplying(false)
+      setMoving(null)
+      load()
+    }
+  }
+
+  // all other nodes with the info that decides whether the shard can go there
+  const candidates = useMemo(() => {
+    if (!moving) return []
+    const copyByNode = {}
+    moving.copies.forEach((c) => {
+      if (c.id) copyByNode[c.id] = c
+    })
+    const others = (nodeRows || []).filter((n) => n.id !== row.id)
+    const data = others.filter(isDataNode)
+    return (data.length ? data : others)
+      .map((n) => {
+        const copy = copyByNode[n.id] || null
+        return {
+          id: n.id,
+          node: n.node,
+          copy,
+          diskAvailable: n.diskAvailable,
+          diskPercent: n.diskPercent,
+          enoughSpace: n.diskAvailable == null || moving.size == null ? null : n.diskAvailable > moving.size,
+          canMove: !copy
+        }
+      })
+      .sort((a, b) => Number(b.canMove) - Number(a.canMove) || (b.diskAvailable || 0) - (a.diskAvailable || 0))
+  }, [moving, nodeRows, row.id])
+
+  const openMove = (item) => {
+    setMoving(item)
+    setToNode('')
+  }
+
+  // preselect the node with the most free disk space among the ones without a copy of the shard
+  useEffect(() => {
+    if (!moving) return
+    const first = candidates.find((c) => c.canMove)
+    setToNode(first ? first.node : '')
+  }, [moving, candidates])
+
+  const items = useMemo(() => {
+    if (!shards) return []
+    if (!grouped) return shards
+    // data stream + shard number: the backing indices are summed up
+    const groups = {}
+    shards.forEach((s) => {
+      const name = s.dataStream || s.index
+      const key = `${name}:${s.shard}:${s.type}`
+      const g = groups[key] || (groups[key] = { key, dataStream: s.dataStream, index: name, shard: s.shard, type: s.type, state: s.state, size: 0, indices: 0 })
+      g.size += s.size || 0
+      g.indices += 1
+    })
+    return Object.values(groups)
+  }, [shards, grouped])
+
+  const total = useMemo(() => (shards || []).reduce((acc, s) => acc + (s.size || 0), 0), [shards])
+
+  const tableColumns = [
+    {
+      field: 'dataStream',
+      name: 'Data stream',
+      sortable: true,
+      render: (v, item) => v || <EuiText size="xs" color="subdued">{item.index} (not a data stream)</EuiText>
+    },
+    grouped
+      ? { field: 'indices', name: 'Backing indices', sortable: true, dataType: 'number' }
+      : { field: 'index', name: 'Index', sortable: true },
+    { field: 'shard', name: 'Shard', sortable: true, dataType: 'number' },
+    {
+      field: 'type',
+      name: 'P/R',
+      width: '50px',
+      sortable: true,
+      render: (v) => (
+        <EuiToolTip content={v}>
+          <EuiBadge color={v === 'primary' ? 'primary' : 'hollow'}>{v === 'primary' ? 'P' : v === 'replica' ? 'R' : v}</EuiBadge>
+        </EuiToolTip>
+      )
+    },
+    {
+      field: 'size',
+      name: 'Size',
+      sortable: true,
+      dataType: 'number',
+      render: (size) =>
+        size == null ? (
+          '-'
+        ) : (
+          <div style={{ minWidth: 140 }}>
+            <div>{formatBytes(size)}</div>
+            <EuiProgress value={size} max={Math.max(1, total)} size="xs" color="primary" aria-label="Share of the node shards size" />
+          </div>
+        )
+    },
+    {
+      name: '% of node shards',
+      render: (item) => (item.size == null || total === 0 ? '-' : `${((item.size / total) * 100).toFixed(1)}%`)
+    },
+    ...(grouped
+      ? []
+      : [
+          {
+            field: 'state',
+            name: 'State',
+            sortable: true,
+            render: (v) => <EuiBadge color={STATE_COLORS[v] || 'default'}>{v}</EuiBadge>
+          },
+          {
+            field: 'copiesText',
+            name: 'Other copies',
+            render: (text, item) =>
+              item.copies.length === 0 ? (
+                <EuiBadge color="warning">no other copy</EuiBadge>
+              ) : (
+                <EuiFlexGroup direction="column" gutterSize="xs" responsive={false}>
+                  {item.copies.map((c, i) => (
+                    <EuiFlexItem grow={false} key={`${c.id || 'unassigned'}-${i}`}>
+                      <EuiToolTip content={`${c.type} on ${c.node || 'unassigned'} (${c.state})`}>
+                        <EuiFlexGroup gutterSize="xs" alignItems="center" responsive={false} wrap={false}>
+                          <EuiFlexItem grow={false}>
+                            <EuiBadge color={STATE_COLORS[c.state] || 'default'}>{c.type === 'primary' ? 'P' : 'R'}</EuiBadge>
+                          </EuiFlexItem>
+                          <EuiFlexItem grow={false}>
+                            <EuiText size="xs">
+                              {c.node || 'unassigned'}
+                              {c.state !== 'STARTED' ? ` (${c.state})` : ''}
+                            </EuiText>
+                          </EuiFlexItem>
+                        </EuiFlexGroup>
+                      </EuiToolTip>
+                    </EuiFlexItem>
+                  ))}
+                </EuiFlexGroup>
+              )
+          },
+          {
+            name: 'Actions',
+            width: '90px',
+            render: (item) =>
+              item.state === 'STARTED' ? (
+                <EuiButtonEmpty
+                  size="xs"
+                  iconType="merge"
+                  data-test-subj="moveShardButton"
+                  aria-label={`Move shard ${item.shard} of ${item.index} to another node`}
+                  onClick={() => openMove(item)}
+                >
+                  Move
+                </EuiButtonEmpty>
+              ) : null
+          }
+        ])
+  ]
+
+  const candidateColumns = [
+    { field: 'node', name: 'Node' },
+    {
+      name: 'Copy of this shard',
+      render: (c) =>
+        c.copy ? (
+          <EuiBadge color="danger">
+            has {c.copy.type} ({c.copy.state})
+          </EuiBadge>
+        ) : (
+          <EuiBadge color="success">none</EuiBadge>
+        )
+    },
+    {
+      name: 'Disk free',
+      render: (c) =>
+        c.diskAvailable == null ? (
+          '-'
+        ) : (
+          <span>
+            {formatBytes(c.diskAvailable)}
+            {c.diskPercent != null ? ` (${c.diskPercent}% used)` : ''}
+            {c.enoughSpace === false && <EuiBadge color="warning">too small</EuiBadge>}
+          </span>
+        )
+    },
+    {
+      name: 'Can move here',
+      render: (c) => (c.canMove ? 'yes' : 'no (node already holds a copy)')
+    }
+  ]
+
+  return (
+    <EuiPanel hasShadow={false} hasBorder paddingSize="s" style={{ marginBottom: 12 }}>
+      <EuiAccordion id={`disk-usage-${row.id}`} buttonContent="Disk usage" onToggle={onToggle} paddingSize="s">
+        {loading && !shards && <EuiText size="s" color="subdued">Loading…</EuiText>}
+        {error && (
+          <EuiCallOut title="Request failed" color="danger" iconType="warning" size="s">
+            <p>{error}</p>
+          </EuiCallOut>
+        )}
+        {shards && (
+          <>
+            <EuiFlexGroup alignItems="center" gutterSize="m" responsive={false} wrap>
+              <EuiFlexItem grow={false}>
+                <EuiText size="xs" color="subdued">
+                  {shards.length} shards on this node · {formatBytes(total)} total · GET {SHARDS_PATH}
+                </EuiText>
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiSwitch compressed label="Group by data stream + shard" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
+              </EuiFlexItem>
+              <EuiFlexItem grow={false}>
+                <EuiButtonIcon iconType="refresh" aria-label="Reload disk usage" onClick={load} isDisabled={loading} />
+              </EuiFlexItem>
+            </EuiFlexGroup>
+            <EuiSpacer size="s" />
+            <EuiInMemoryTable
+              tableCaption={`Disk usage of ${row.node} per data stream and shard`}
+              items={items}
+              itemId="key"
+              columns={tableColumns}
+              search={{ box: { incremental: true, placeholder: 'Search data streams…' } }}
+              pagination={{ initialPageSize: 10, pageSizeOptions: [10, 20, 50, 100] }}
+              sorting={{ sort: { field: 'size', direction: 'desc' } }}
+              loading={loading}
+              message="No shards found on this node"
+            />
+          </>
+        )}
+      </EuiAccordion>
+      {moving && (
+        <EuiConfirmModal
+          title={`Move shard ${moving.shard} of ${moving.index}?`}
+          onCancel={() => setMoving(null)}
+          onConfirm={moveShard}
+          cancelButtonText="Cancel"
+          confirmButtonText="Move"
+          buttonColor="warning"
+          isLoading={applying}
+          confirmButtonDisabled={!toNode}
+          style={{ width: 800 }}
+        >
+          <p>
+            {moving.type} shard, {formatBytes(moving.size)} on <strong>{row.node}</strong>
+          </p>
+          <EuiSpacer size="s" />
+          <EuiBasicTable
+            tableCaption="Nodes the shard can be moved to"
+            items={candidates}
+            itemId="id"
+            columns={candidateColumns}
+            rowProps={(c) => ({ style: c.canMove ? undefined : { opacity: 0.55 } })}
+          />
+          <EuiSpacer size="s" />
+          <EuiFormRow label="Target node" fullWidth>
+            <EuiSelect
+              fullWidth
+              options={candidates.map((c) => ({
+                value: c.node,
+                text: c.canMove ? c.node : `${c.node} (already holds a copy)`,
+                disabled: !c.canMove
+              }))}
+              value={toNode}
+              onChange={(e) => setToNode(e.target.value)}
+              hasNoInitialSelection={!toNode}
+            />
+          </EuiFormRow>
+          <EuiSpacer size="s" />
+          <p>
+            <code>POST {REROUTE_PATH}</code> on {cluster.name} ({cluster.address}) with:
+          </p>
+          <EuiCodeBlock language="json" fontSize="s" isCopyable>
+            {JSON.stringify(moveBody(moving, row.node, toNode), null, 2)}
+          </EuiCodeBlock>
+        </EuiConfirmModal>
+      )}
+      <EuiGlobalToastList
+        toasts={toasts}
+        dismissToast={(toast) => setToasts((t) => t.filter((x) => x.id !== toast.id))}
+        toastLifeTimeMs={6000}
+      />
+    </EuiPanel>
+  )
+}
+
 const diskColor = (p) => (p >= 90 ? 'danger' : p >= 80 ? 'warning' : 'success')
 
 // the table only shows the main info; everything else is in the expanded row (see NodeDetails)
@@ -557,7 +959,7 @@ function StatSection({ title, entries }) {
 const HIDDEN_SECTIONS = ['http', 'transport', 'indices']
 
 // the expanded table row: the sections of the node stats response, plus the derived shard and rate values
-function NodeDetails({ row, hideEmpty }) {
+function NodeDetails({ row, hideEmpty, cluster, nodeRows }) {
   const stats = row.stats || {}
   const keep = ([, v]) => !hideEmpty || !isEmptyValue(v)
   const general = Object.entries(stats).filter(([, v]) => !isObject(v)).filter(keep)
@@ -577,13 +979,16 @@ function NodeDetails({ row, hideEmpty }) {
     .filter(([, v]) => v != null)
     .map(([k, v]) => [k, formatRate(v)])
   return (
-    <div style={{ width: '100%', padding: '8px 0', columnWidth: 420, columnGap: 12 }}>
+    <div style={{ width: '100%', padding: '8px 0' }}>
+      <DiskUsage cluster={cluster} row={row} nodeRows={nodeRows} />
+      <div style={{ columnWidth: 420, columnGap: 12 }}>
       <StatSection title="node" entries={[['id', row.id], ...general]} />
       {shards.length > 0 && <StatSection title="shards (routing table)" entries={shards} />}
       {rates.length > 0 && <StatSection title="cluster state rates" entries={rates} />}
       {sections.map((s) => (
         <StatSection key={s.key} title={s.key} entries={s.entries} />
       ))}
+      </div>
     </div>
   )
 }
@@ -835,10 +1240,10 @@ export default function Nodes({ cluster }) {
   const expandedRows = useMemo(() => {
     const map = {}
     rows.forEach((r) => {
-      if (expanded[r.id]) map[r.id] = <NodeDetails row={r} hideEmpty={hideEmpty} />
+      if (expanded[r.id]) map[r.id] = <NodeDetails row={r} hideEmpty={hideEmpty} cluster={cluster} nodeRows={rows} />
     })
     return map
-  }, [rows, expanded, hideEmpty])
+  }, [rows, expanded, hideEmpty, cluster])
   const changeHideEmpty = (checked) => {
     setHideEmpty(checked)
     try {

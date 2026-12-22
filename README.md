@@ -2,6 +2,11 @@
 
 Electron app for viewing Elasticsearch cluster info, built with [Elastic UI](https://eui.elastic.co).
 
+## From me
+
+This is my for fun application building with AI. For view some information about elasticsearch cluster.
+Join to this fun proccess fork/merge/subscribe=)
+
 ## Run
 
 ```
