@@ -7,6 +7,14 @@ Electron app for viewing Elasticsearch cluster info, built with [Elastic UI](htt
 This is my for fun application building with AI. For view some information about elasticsearch cluster.
 Join to this fun proccess fork/merge/subscribe=)
 
+## Screenshots
+
+![elcat screenshot 1](docs/screenshots/SCR-20261230-pxnn.png)
+
+![elcat screenshot 2](docs/screenshots/SCR-20261230-pyej.png)
+
+![elcat screenshot 3](docs/screenshots/SCR-20261230-pzoc.png)
+
 ## Run
 
 ```
@@ -67,3 +75,4 @@ The sidebar lists the pages in this order:
 - Transport - `GET _nodes/stats/transport`: totals, per-node connections/rx/tx table, bar charts and (with auto refresh) a throughput line chart
 - HTTP - `GET _nodes/stats/http`: totals, per-node statistics, HTTP clients and routes, with an optional filter by client IP or node.
 - Recovery - `GET _recovery` (the "Only Active" button switches to `_recovery?active_only=true`): totals, progress bars of the active recoveries, per-shard table and (with auto refresh) line charts of the recovery speed (bytes/s, translog ops/s) and the number of active recoveries
+
