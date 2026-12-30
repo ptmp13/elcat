@@ -1,0 +1,6 @@
+clusters:
+  - name: orbcluster
+    address: https://192.168.97.10:9200
+    insecure: true
+    username: elastic
+    password: 12345
