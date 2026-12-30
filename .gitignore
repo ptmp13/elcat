@@ -2,3 +2,4 @@ node_modules/
 dist/
 out/
 config.yml
+.DS_Store
