@@ -54,9 +54,16 @@ Requests are made from the Electron main process; credentials never reach the re
 
 ## Pages
 
+The sidebar lists the pages in this order:
+
+- Cluster - `GET _cluster/stats`: status, node, index, shard, document and storage totals, plus node versions, JVM, plugins, mapping field types, analysis components, ingest processors and repositories. Auto refresh is available.
 - Tasks - `GET _tasks` (optional `detailed=true`, auto refresh, search, sorting, paging)
+- Nodes - `GET _nodes/stats/discovery` (published/serialized cluster states per node): totals, per-node table, bar charts and (with auto refresh) per-minute rate line charts, since the counters only grow from node start. Also shows node attributes and per-node disk usage by data stream and shard.
+- Check remove node - IN WORK! simulates what happens to shards and cluster status when nodes disappear. Uses `GET _nodes/stats/fs`, `_cat/master` and `_cat/nodeattrs`.
+- Indices - IN WORK! index statistics (`_stats`) in tabs per section, with a searchable table of all indices and column selection.
+- Datastream - `GET _data_stream` with size, shard and document counts from `_stats`. Expand a row for the per-backing-index details. You can edit the slow log thresholds (`PUT <datastream>/_settings`), change the ILM policy, and delete a data stream after confirmation.
+- Slowlog - searches the `elk-clusters-slowlogs` data stream (`POST <stream>/_search`) for the selected time range, with auto refresh, sorting and paging.
 - Shards - primary/replica shard counts per node and the `_cluster/state/routing_table` table with node names (from `_nodes`) instead of node ids
 - Transport - `GET _nodes/stats/transport`: totals, per-node connections/rx/tx table, bar charts and (with auto refresh) a throughput line chart
-- Nodes - `GET _nodes/stats/discovery` (published/serialized cluster states per node): totals, per-node table, bar charts and (with auto refresh) per-minute rate line charts, since the counters only grow from node start
+- HTTP - `GET _nodes/stats/http`: totals, per-node statistics, HTTP clients and routes, with an optional filter by client IP or node.
 - Recovery - `GET _recovery` (the "Only Active" button switches to `_recovery?active_only=true`): totals, progress bars of the active recoveries, per-shard table and (with auto refresh) line charts of the recovery speed (bytes/s, translog ops/s) and the number of active recoveries
-- Cluster, Indices - placeholders
