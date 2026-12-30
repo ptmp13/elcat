@@ -4,3 +4,25 @@ clusters:
     insecure: true
     username: elastic
     password: 12345
+  - name: logsBY
+    address: https://dashboard-by.ftech.wb.ru/elastic
+    insecure: true # skip TLS certificate verification
+    username: admin
+    password: 8f00adeda09a43f6679c
+    # apiKey: <base64 encoded api key>
+  - name: logsKZ
+    address: https://dashboard-kz.ftech.wb.ru/elastic
+    insecure: true # skip TLS certificate verification
+    username: admin
+    password: 6dac213ff97b996d4ff9
+    # apiKey: <base64 encoded api key>
+  - name: logsRU
+    address: https://dashboard.ftech.wb.ru/elastic
+    insecure: true
+    username: admin
+    password: c134339856e0186b3da8
+  - name: test
+    address: https://user-balance-elk-test-02.nb.wb.ru/elastic
+    insecure: true
+    username: admin
+    password: test
